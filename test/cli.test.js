@@ -156,6 +156,14 @@ test('resolveTarget opens files on disk as file:// and leaves the rest to normal
   assert.equal(resolveTarget(`example.com/${'q'.repeat(300)}`, opts), `https://example.com/${'q'.repeat(300)}`);
   assert.throws(() => resolveTarget('README/x.html', opts), /no such file: README\/x\.html/);
   assert.throws(() => resolveTarget('pages/missing.html', opts), /no such file/);
+  // An anchor or query after a file name stays on the file:// URL.
+  assert.equal(resolveTarget('example.html#totals', opts), `${fileUrl}#totals`);
+  assert.equal(resolveTarget('./example.html?tab=2#x', opts), `${fileUrl}?tab=2#x`);
+  assert.equal(resolveTarget('~/pages dir/example.html#a', opts), `${fileUrl}#a`);
+  await writeFile(join(dir, 'odd#name.html'), 'x'); // a name with # in it is still that file
+  assert.equal(resolveTarget('odd#name.html', opts), 'file://' + encodeURI(join(dir, 'odd')) + '%23name.html');
+  assert.throws(() => resolveTarget('missing.html#a', opts), /no such file: missing\.html#a/);
+  assert.equal(resolveTarget('example.com/a.html#x', opts), 'https://example.com/a.html#x');
   for (const missing of ['missing.html', 'page.htm', './x', '../x', '/nope/x', '~/nope']) {
     assert.throws(() => resolveTarget(missing, opts), new RegExp(`no such file: ${missing.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}`));
   }

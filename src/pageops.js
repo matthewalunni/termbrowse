@@ -13,14 +13,14 @@ const OVERLAY_ID = '__termbrowse_hints';
 const GRID_ID = '__termbrowse_grid';
 
 // `:o <url>`, and `termbrowse <url>` via resolveTarget: a scheme where one is missing.
+const hasScheme = (s) => /^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /^(about|data|blob|javascript|view-source|chrome):/i.test(s);
+
 export function normalizeUrl(input) {
   const s = String(input).trim();
   if (/^(localhost|127\.0\.0\.1)(:\d+)?([/?#]|$)/i.test(s)) return `http://${s}`;
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /^(about|data|blob|javascript|view-source|chrome):/i.test(s)) return s;
+  if (hasScheme(s)) return s;
   return `https://${s}`;
 }
-
-const hasScheme = (s) => /^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /^(about|data|blob|javascript|view-source|chrome):/i.test(s);
 // Written as a path: never a host name, so a missing one is an error rather than a site. A
 // name ending in .html is a path unless it starts with a host (example.com/a.html, localhost:3000/a.html).
 const looksLikeHost = (seg) => /[.:]/.test(seg) || seg.toLowerCase() === 'localhost';
@@ -34,9 +34,14 @@ const onDisk = (path) => {
 export function resolveTarget(input, { cwd = process.cwd(), home = homedir() } = {}) {
   const s = String(input).trim();
   if (hasScheme(s)) return s;
-  const path = resolve(cwd, s.startsWith('~/') ? resolve(home, s.slice(2)) : s);
-  if (onDisk(path)) return pathToFileURL(path).href;
-  if (looksLikePath(s)) throw new Error(`no such file: ${s}`);
+  const toPath = (p) => resolve(cwd, p.startsWith('~/') ? resolve(home, p.slice(2)) : p);
+  // The whole argument first (a file may have # or ? in its name), then without a trailing
+  // #anchor or ?query, which stays on the URL: termbrowse report.html#totals.
+  if (onDisk(toPath(s))) return pathToFileURL(toPath(s)).href;
+  const cut = s.search(/[?#]/);
+  const [name, suffix] = cut > 0 ? [s.slice(0, cut), s.slice(cut)] : [s, ''];
+  if (suffix && onDisk(toPath(name))) return pathToFileURL(toPath(name)).href + suffix;
+  if (looksLikePath(name)) throw new Error(`no such file: ${s}`);
   return normalizeUrl(s);
 }
 
