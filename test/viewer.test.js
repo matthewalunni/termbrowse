@@ -1792,7 +1792,8 @@ exitGuard();
 
 // --- grid (Option-/) ---
 
-const gridRects = () => evals('showGridInPage').map((m) => JSON.parse(/, (\{[^}]*\}), "__termbrowse_grid"\)$/.exec(m.params.expression)[1]));
+const gridRects = () => evals('showGridInPage').map((m) => JSON.parse(/, (\{[^}]*\}), \{[^}]*\}, "__termbrowse_grid"\)$/.exec(m.params.expression)[1]));
+const gridSizes = () => evals('showGridInPage').map((m) => JSON.parse(/, (\{[^}]*\}), "__termbrowse_grid"\)$/.exec(m.params.expression)[1]));
 const standaloneOpts = (home) => ({ env: { HOME: home } });
 const OPT_SLASH = `${ESC}[47;3u`; // Option-/ (Alt-/) in the Kitty keyboard protocol
 const SHIFT_SPACE = `${ESC}[32;2u`; // Shift+Space in the Kitty keyboard protocol
@@ -1885,4 +1886,54 @@ test('vim: the grid is removed on Esc, after the idle time, on navigation and on
     assert.equal(evals('removeGridInPage').length, 1);
   }
   assert.equal(mouse().length, 0);
+});
+
+test('vim: the grid is drawn with the page size it was cut from, and closes when that size changes', async () => {
+  const home = await tmpHome();
+  const { t, p } = await startVim(standaloneOpts(home));
+  t.stdin.write(OPT_SLASH);
+  await until(() => gridRects().length === 1);
+  assert.deepEqual(gridSizes()[0], { width: W, height: H }); // the page scales it to CSS px
+  fake.send({ method: 'Page.screencastFrame', params: { data: fakePng(), sessionId: 9, metadata: { deviceWidth: W - 200, deviceHeight: H, scrollOffsetX: 0, scrollOffsetY: 0 } } });
+  await until(() => evals('removeGridInPage').length === 1);
+  await until(() => (lastStatus(t) ?? '').startsWith('NORMAL'));
+  t.stdin.write(' '); // Normal again: Space goes to the page as a key, not a grid click
+  await sleep(50);
+  assert.equal(mouse().length, 0);
+  t.signals.emit('SIGTERM');
+  assert.equal(await p, 0);
+});
+
+test('vim: any key in the grid restarts its idle time, even one it ignores', async () => {
+  const home = await tmpHome();
+  const { t, p } = await startVim({ ...standaloneOpts(home), gridIdleMs: 300 });
+  t.stdin.write(OPT_SLASH);
+  await until(() => gridRects().length === 1);
+  for (let i = 0; i < 5; i++) { // 5 × 150 ms of ignored keys: longer than the idle time
+    await sleep(150);
+    t.stdin.write('j');
+  }
+  assert.equal(evals('removeGridInPage').length, 0, 'still open while keys arrive');
+  await until(() => evals('removeGridInPage').length === 1, 2000);
+  t.signals.emit('SIGTERM');
+  assert.equal(await p, 0);
+});
+
+test('vim: a grid that fails to draw closes instead of clicking blind', async () => {
+  const home = await tmpHome();
+  const handlers = pageFake();
+  const orig = handlers['Runtime.evaluate'];
+  handlers['Runtime.evaluate'] = (params) => (params.expression.startsWith('(function showGridInPage') ? { exceptionDetails: { text: 'boom' } } : orig(params));
+  fake = await startDrawing(1037, 1443, { handlers });
+  const tt = fakeTerm();
+  const { p } = start(tt, standaloneOpts(home));
+  await until(() => count(tt.out(), 'a=T,f=100') === 1);
+  tt.stdin.write(OPT_SLASH);
+  await until(() => evals('showGridInPage').length === 1);
+  await until(() => (lastStatus(tt) ?? '').startsWith('NORMAL') || /boom|grid/.test(lastStatus(tt) ?? ''));
+  tt.stdin.write(' ');
+  await sleep(100);
+  assert.equal(mouse().length, 0, 'no click from a grid that was never drawn');
+  tt.signals.emit('SIGTERM');
+  assert.equal(await p, 0);
 });

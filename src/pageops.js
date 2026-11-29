@@ -221,10 +221,15 @@ function removeHintsInPage(h, overlayId) {
   return null;
 }
 
-// The grid (Option-/): a 3×3 grid over rect (CSS px of the viewport), lettered as in vimos. It never
-// takes pointer events, so a click at its centre lands on the page under it.
-function showGridInPage(h, rect, gridId) {
+// The grid (Option-/): a 3×3 grid over rect, lettered as in vimos. rect is in the viewer's page
+// units (the screencast's device size, size), which differ from CSS px when the page is zoomed,
+// so it is scaled to CSS px here. It never takes pointer events, so a click at its centre lands on
+// the page under it.
+function showGridInPage(h, area, size, gridId) {
   document.getElementById(gridId)?.remove();
+  const sx = size?.width > 0 ? innerWidth / size.width : 1;
+  const sy = size?.height > 0 ? innerHeight / size.height : 1;
+  const rect = { x: area.x * sx, y: area.y * sy, w: area.w * sx, h: area.h * sy };
   const LABELS = ['Q', 'W', 'E', 'A', 'S', 'D', 'Z', 'X', 'C'];
   const overlay = document.createElement('div');
   overlay.id = gridId;
@@ -244,14 +249,14 @@ function showGridInPage(h, rect, gridId) {
     box(rect.x + cw * i - 0.5, rect.y, 1, rect.h, line);
     box(rect.x, rect.y + ch * i - 0.5, rect.w, 1, line);
   }
-  const size = Math.max(9, Math.min(18, Math.floor(Math.min(cw, ch) * 0.5)));
-  if (Math.min(cw, ch) >= 10) {
+  const font = Math.max(6, Math.min(18, Math.floor(Math.min(cw, ch) * 0.5)));
+  if (Math.min(cw, ch) >= 6) { // as small as the grid splits (GRID_MIN_CELL)
     LABELS.forEach((label, i) => {
       const el = box(rect.x + cw * (i % 3), rect.y + ch * Math.floor(i / 3), cw, ch, 'display:flex;align-items:center;justify-content:center;');
       const span = document.createElement('span');
       span.textContent = label;
       span.style.cssText =
-        `padding:0 3px;border:1px solid #c38a22;border-radius:3px;background:#ffd76e;color:#302505;font:bold ${size}px/1.3 Menlo,Monaco,monospace;` +
+        `padding:0 ${font < 10 ? 1 : 3}px;border:1px solid #c38a22;border-radius:3px;background:#ffd76e;color:#302505;font:bold ${font}px/1.1 Menlo,Monaco,monospace;` +
         'box-shadow:0 1px 3px rgba(0,0,0,.3);white-space:nowrap;letter-spacing:0;';
       el.appendChild(span);
     });
@@ -399,8 +404,9 @@ export async function removeHints(page) {
 
 // --- grid ---
 
-export async function showGrid(page, rect) {
-  await call(page, showGridInPage, rect, GRID_ID);
+// size: the viewer's page size (the screencast's device size) that rect is measured in.
+export async function showGrid(page, rect, size) {
+  await call(page, showGridInPage, rect, size, GRID_ID);
 }
 
 export async function removeGrid(page) {
