@@ -36,4 +36,4 @@ Don't try to open panes. Tell the user the command, with the absolute path:
 termbrowse /path/to/page.html
 ```
 
-If the pane shows `https://page.html` (a DNS error) instead of the page, the installed termbrowse predates local files: use the URL form, `termbrowse file:///path/to/page.html`, there and in the Herdr command.
+If the pane shows a DNS error for an `https://` address made from the path (`https://page.html`, or `https://Users/…` for an absolute path) instead of the page, the installed termbrowse predates local files: use the URL form, `termbrowse file:///path/to/page.html`, there and in the Herdr command.
