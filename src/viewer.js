@@ -68,6 +68,9 @@ const BUTTON_BITS = { left: 1, right: 2, middle: 4 };
 const MATCH_NOTE_MS = 3000;
 const GATE_MS = 2500; // longest a page check / hint pick / tab op holds key events
 const PAGE_CLEANUP_MS = 2100; // hint labels / find highlights on exit (pageops gives up after 2 s)
+const GRID_IDLE_MS = 10_000; // the grid closes after this long without a key, as in vimos
+// The way out comes before Backspace, so a narrow pane still shows it.
+const GRID_STATUS = 'grid: q w e / a s d / z x c · Space click · Esc cancel · Backspace out';
 
 // The vim-mode keys, for the help page (?, :help) and the README. The way out comes first, so a
 // short pane still shows it.
@@ -79,6 +82,7 @@ export const KEY_HELP = [
   ['d u', 'half a page down / up'],
   ['gg G', 'top / bottom'],
   ['f F', 'link hints: type a label to click it (F: in a new tab)'],
+  ['Option-/', 'grid: q w e / a s d / z x c zoom in, Space click (Shift: right), Backspace out'],
   ['gi', 'focus the first text field (Insert)'],
   ['i', 'Insert: keys go to the page'],
   ['/ n N', 'find; next / previous match'],
@@ -138,6 +142,7 @@ export async function runViewer({
   interactive = true, // vim-mode keys, mouse and paste; false: watch only (q / Ctrl-C quit)
   // agentId: the agent whose browser this is (control file), null for a standalone browser.
   control: { agentId = null, idleReturnMs = 300_000 } = {},
+  gridIdleMs = GRID_IDLE_MS, // the grid closes after this long without a key (tests shorten it)
 }) {
   // EIO/EPIPE once the terminal is gone (SIGHUP) must not crash the process mid-cleanup.
   const onStdoutError = () => {};
@@ -198,8 +203,11 @@ export async function runViewer({
   let moveTimer = null;
   // Vim mode (interactive).
   let holding = false; // the user holds control of the agent's browser
-  const modes = createModes({ agent: !!agentId, holding: () => holding });
+  // No grid while paused: the page isn't on screen.
+  const modes = createModes({ agent: !!agentId, holding: () => holding, viewport: () => (paused ? null : viewport) });
   let hintsOn = false; // hint labels may be in the page
+  let gridOn = false; // the grid may be in the page
+  let gridTimer = null; // closes the grid after GRID_IDLE_MS without a key
   let hintTyped = '';
   let hintNewTab = false;
   let hintScroll = null; // the page's scroll offset when the labels were drawn
@@ -252,6 +260,7 @@ export async function runViewer({
     }
     if (note && note.until > Date.now()) return note.text.slice(0, width);
     if (mode === 'hints') return 'f: type a label · Esc cancel'.slice(0, width);
+    if (mode === 'grid') return GRID_STATUS.slice(0, width);
     const mine = !!agentId && holding && confirmed;
     if (mode === 'insert') return (mine ? 'INSERT · you have control · Esc normal' : 'INSERT · Esc normal').slice(0, width);
     if (mine) return `NORMAL · you have control · Esc or :done hand back · ${url}`.slice(0, width);
@@ -333,9 +342,15 @@ export async function runViewer({
       return; // not a PNG we can read
     }
     place = fitted;
+    const was = viewport;
     viewport = metadata?.deviceWidth > 0 && metadata?.deviceHeight > 0
       ? { width: metadata.deviceWidth, height: metadata.deviceHeight }
       : size;
+    // The grid's areas were cut from the old size: close it rather than click the wrong spot.
+    if (gridOn && was && (was.width !== viewport.width || was.height !== viewport.height)) {
+      cancelGrid();
+      showStatus();
+    }
     drawn.push(now);
     status = statusText(`${drawn.length} fps`);
     // Double buffer: the new image is placed under the other id before the old one is deleted,
@@ -358,6 +373,7 @@ export async function runViewer({
       // highlights, so they are cleared.
       if (findOn) clearFindNow();
       if (hintsOn) cancelHints();
+      if (gridOn) cancelGrid();
       if (!paused && !closing) setStatus(fpsSuffix(), true);
     }
   };
@@ -367,7 +383,7 @@ export async function runViewer({
     closing = true;
     clearInterval(ticker);
     clearTimeout(resizeTimer);
-    for (const timer of [escTimer, idleTimer, noteTimer, moveTimer, holdTimer]) clearTimeout(timer);
+    for (const timer of [escTimer, idleTimer, noteTimer, moveTimer, holdTimer, gridTimer]) clearTimeout(timer);
     note = null;
     stdin.removeListener('data', onKey);
     for (const [sig, fn] of sigHandlers) signals.removeListener(sig, fn);
@@ -588,13 +604,23 @@ export async function runViewer({
     removingHints = ops.removeHints(page).catch(() => {});
     return removingHints;
   };
+  let removingGrid = Promise.resolve();
+  const cancelGrid = () => {
+    clearTimeout(gridTimer);
+    gridTimer = null;
+    if (modes.state().mode === 'grid') modes.setMode('normal');
+    if (!gridOn) return removingGrid;
+    gridOn = false;
+    removingGrid = ops.removeGrid(page).catch(() => {});
+    return removingGrid;
+  };
   const clearFindNow = () => {
     findOn = false;
     clearingFind = ops.clearFind(page).catch(() => {});
     return clearingFind;
   };
   // Before leaving a page (quit, hand back, another tab): take our marks out of it.
-  const leavePage = () => Promise.all([cancelHints(), findOn ? clearFindNow() : clearingFind]);
+  const leavePage = () => Promise.all([cancelHints(), cancelGrid(), findOn ? clearFindNow() : clearingFind]);
 
   let takeSeq = 0; // which take a result belongs to (a give-back may come before it lands)
   // Hand control back (Esc in Normal, :done, idle; until: when the takeover ended) and return
@@ -695,7 +721,7 @@ export async function runViewer({
     holdTimer = null;
     if (closing) return;
     if (gate && held.length && Date.now() - held[0].at >= GATE_MS) gate = null; // waited long enough
-    while (held.length && !gate && !closing) runActions(modes.handle(held.shift().ev, Date.now()));
+    while (held.length && !gate && !closing) handleKey(held.shift().ev);
     if (held.length && !closing) holdTimer = setTimeout(drain, Math.max(0, held[0].at + GATE_MS - Date.now()));
   };
 
@@ -759,9 +785,9 @@ export async function runViewer({
     });
   };
 
-  const clickAt = async (session, x, y, mods) => {
-    const base = { x, y, button: 'left', clickCount: 1, modifiers: mods };
-    await session.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base, buttons: 1 });
+  const clickAt = async (session, x, y, mods, button = 'left') => {
+    const base = { x, y, button, clickCount: 1, modifiers: mods };
+    await session.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base, buttons: BUTTON_BITS[button] });
     await session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...base, buttons: 0 });
   };
 
@@ -793,6 +819,46 @@ export async function runViewer({
       hintTyped = [...hintTyped].slice(0, -1).join('');
       r = await ops.filterHints(session, hintTyped);
     }
+  });
+
+  // --- grid (Option-/) ---
+  // The mode machine keeps the areas; this draws the current one and clicks.
+  // Any key in the grid restarts its idle time, even one it ignores.
+  const armGridTimer = () => {
+    clearTimeout(gridTimer);
+    gridTimer = setTimeout(() => {
+      if (modes.state().mode !== 'grid') return;
+      cancelGrid();
+      showStatus();
+    }, gridIdleMs);
+  };
+  const drawGrid = (rect) => {
+    gridOn = true;
+    armGridTimer();
+    showStatus();
+    const size = viewport;
+    gated(async () => {
+      const session = page;
+      try {
+        await ops.showGrid(session, rect, size);
+      } catch (err) {
+        // Nothing drawn: don't leave a grid that clicks where the user can't see.
+        if (modes.state().mode === 'grid') cancelGrid();
+        flash(err.message, FAIL_NOTE_MS);
+        return;
+      }
+      // Cancelled while it was being drawn: take it out again.
+      if (!closing && session === page && !gridOn) await ops.removeGrid(session).catch(() => {});
+    });
+  };
+
+  const gridClick = (x, y, button) => gated(async () => {
+    const session = page;
+    await cancelGrid(); // the grid goes before the click lands
+    if (closing || session !== page) return;
+    await clickAt(session, x, y, 0, button).catch(() => {});
+    await checkFocusNow();
+    showStatus();
   });
 
   // --- tabs ---
@@ -877,6 +943,9 @@ export async function runViewer({
       case 'hints': startHints(!!a.newTab); break;
       case 'hintKey': hintKey(a.key); break;
       case 'hintsCancel': cancelHints(); showStatus(); break;
+      case 'grid': drawGrid(a.rect); break;
+      case 'gridClick': gridClick(a.x, a.y, a.button); break;
+      case 'gridCancel': cancelGrid(); showStatus(); break;
       case 'enterInsert': showStatus(); break;
       case 'exitInsert': pageOp((s) => ops.blurActive(s)); showStatus(); break;
       case 'focusFirstInput':
@@ -953,6 +1022,7 @@ export async function runViewer({
       // A click leaves the : or / line and the hint labels.
       const { mode } = modes.state();
       if (mode === 'hints') cancelHints();
+      else if (mode === 'grid') cancelGrid();
       else if (mode === 'command' || mode === 'find') modes.setMode('normal');
       acted();
       const now = Date.now();
@@ -1010,6 +1080,12 @@ export async function runViewer({
     for (const params of toKeyEvents(ev)) send('Input.dispatchKeyEvent', params);
   };
 
+  const handleKey = (ev) => {
+    const acts = modes.handle(ev, Date.now());
+    if (modes.state().mode === 'grid') armGridTimer();
+    runActions(acts);
+  };
+
   const onEvent = (ev) => {
     if (closing) return;
     if (ev.type === 'key' || ev.type === 'paste') {
@@ -1017,7 +1093,7 @@ export async function runViewer({
       // Ctrl-C outside Insert quits at once whatever the page is doing, even past waiting keys.
       const ctrlC = ev.type === 'key' && ev.ctrl && !ev.alt && !ev.meta && ev.key.toLowerCase() === 'c';
       if (gate && !(ctrlC && modes.state().mode !== 'insert')) hold(ev);
-      else runActions(modes.handle(ev, Date.now()));
+      else handleKey(ev);
     } else if (ev.type === 'mouse' || ev.type === 'wheel') {
       if (helpShown) return; // nothing of the page is on screen
       if (ev.type === 'mouse') {

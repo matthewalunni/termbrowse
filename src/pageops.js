@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 
 const ALPHABET = 'asdfghjkl';
 const OVERLAY_ID = '__termbrowse_hints';
+const GRID_ID = '__termbrowse_grid';
 
 // `:o <url>`, and `termbrowse <url>` via resolveTarget: a scheme where one is missing.
 export function normalizeUrl(input) {
@@ -220,6 +221,55 @@ function removeHintsInPage(h, overlayId) {
   return null;
 }
 
+// The grid (Option-/): a 3×3 grid over rect, lettered as in vimos. rect is in the viewer's page
+// units (the screencast's device size, size), which differ from CSS px when the page is zoomed,
+// so it is scaled to CSS px here. It never takes pointer events, so a click at its centre lands on
+// the page under it.
+function showGridInPage(h, area, size, gridId) {
+  document.getElementById(gridId)?.remove();
+  const sx = size?.width > 0 ? innerWidth / size.width : 1;
+  const sy = size?.height > 0 ? innerHeight / size.height : 1;
+  const rect = { x: area.x * sx, y: area.y * sy, w: area.w * sx, h: area.h * sy };
+  const LABELS = ['Q', 'W', 'E', 'A', 'S', 'D', 'Z', 'X', 'C'];
+  const overlay = document.createElement('div');
+  overlay.id = gridId;
+  overlay.setAttribute('aria-hidden', 'true');
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;margin:0;padding:0;border:0;background:none;';
+  const box = (x, y, w, hgt, css) => {
+    const el = document.createElement('div');
+    el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:${w}px;height:${hgt}px;box-sizing:border-box;margin:0;padding:0;${css}`;
+    overlay.appendChild(el);
+    return el;
+  };
+  const line = 'background:#ffd76e;box-shadow:0 0 0 1px rgba(48,37,5,.55);';
+  const cw = rect.w / 3;
+  const ch = rect.h / 3;
+  box(rect.x, rect.y, rect.w, rect.h, 'border:2px solid #ffd76e;outline:1px solid rgba(48,37,5,.55);background:rgba(255,215,110,.08);');
+  for (const i of [1, 2]) {
+    box(rect.x + cw * i - 0.5, rect.y, 1, rect.h, line);
+    box(rect.x, rect.y + ch * i - 0.5, rect.w, 1, line);
+  }
+  const font = Math.max(6, Math.min(18, Math.floor(Math.min(cw, ch) * 0.5)));
+  if (Math.min(cw, ch) >= 6) { // as small as the grid splits (GRID_MIN_CELL)
+    LABELS.forEach((label, i) => {
+      const el = box(rect.x + cw * (i % 3), rect.y + ch * Math.floor(i / 3), cw, ch, 'display:flex;align-items:center;justify-content:center;');
+      const span = document.createElement('span');
+      span.textContent = label;
+      span.style.cssText =
+        `padding:0 ${font < 10 ? 1 : 3}px;border:1px solid #c38a22;border-radius:3px;background:#ffd76e;color:#302505;font:bold ${font}px/1.1 Menlo,Monaco,monospace;` +
+        'box-shadow:0 1px 3px rgba(0,0,0,.3);white-space:nowrap;letter-spacing:0;';
+      el.appendChild(span);
+    });
+  }
+  (document.body ?? document.documentElement).appendChild(overlay);
+  return null;
+}
+
+function removeGridInPage(h, gridId) {
+  document.getElementById(gridId)?.remove();
+  return null;
+}
+
 // Find state lives on window.__termbrowseFind: { ranges, index }. Matches are painted with the
 // CSS Custom Highlight API, so the page's DOM and selection are left alone.
 function findInPage(h, needle, step) {
@@ -350,6 +400,17 @@ export async function filterHints(page, typed) {
 
 export async function removeHints(page) {
   await call(page, removeHintsInPage, OVERLAY_ID);
+}
+
+// --- grid ---
+
+// size: the viewer's page size (the screencast's device size) that rect is measured in.
+export async function showGrid(page, rect, size) {
+  await call(page, showGridInPage, rect, size, GRID_ID);
+}
+
+export async function removeGrid(page) {
+  await call(page, removeGridInPage, GRID_ID);
 }
 
 // --- find ---
