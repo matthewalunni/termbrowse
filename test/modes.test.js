@@ -327,3 +327,130 @@ test('mouse, wheel, focus and reply events produce no actions (the viewer handle
   assert.deepEqual(m.handle({ type: 'focus', in: true }, 1), []);
   assert.deepEqual(m.handle({ type: 'reply', raw: 'x' }, 1), []);
 });
+
+// --- grid (Option-/): the same keys as vimos's grid ---
+
+const VIEW = { width: 900, height: 600 };
+function makeGrid(opts = {}) {
+  let view = 'view' in opts ? opts.view : VIEW;
+  const m = createModes({ agent: opts.agent ?? true, holding: () => false, viewport: () => view });
+  let t = 0;
+  m.press = (...keys) => keys.flatMap((k) => m.handle(typeof k === 'string' ? key(k) : k, (t += 10)));
+  m.setView = (v) => { view = v; };
+  return m;
+}
+const SPACE = key(' ');
+const SHIFT_SPACE = key(' ', { shift: true });
+const BACKSPACE = key('Backspace');
+const OPT_SLASH = key('/', { alt: true });
+
+test('Option-/ opens the grid over the whole page and takes control', () => {
+  const m = makeGrid();
+  const acts = m.press(OPT_SLASH);
+  assert.deepEqual(strip(acts), [{ type: 'grid', rect: { x: 0, y: 0, w: 900, h: 600 } }]);
+  assert.equal(acts[0].takesControl, true);
+  assert.equal(m.state().mode, 'grid');
+});
+
+test('grid letters q w e / a s d / z x c zoom into that cell', () => {
+  const cells = { q: [0, 0], w: [1, 0], e: [2, 0], a: [0, 1], s: [1, 1], d: [2, 1], z: [0, 2], x: [1, 2], c: [2, 2] };
+  for (const [k, [col, row]] of Object.entries(cells)) {
+    const m = makeGrid();
+    m.press(OPT_SLASH);
+    assert.deepEqual(strip(m.press(k)), [{ type: 'grid', rect: { x: col * 300, y: row * 200, w: 300, h: 200 } }], k);
+  }
+  const m = makeGrid();
+  m.press(OPT_SLASH);
+  assert.deepEqual(strip(m.press('q', 'c')), [
+    { type: 'grid', rect: { x: 0, y: 0, w: 300, h: 200 } },
+    { type: 'grid', rect: { x: 200, y: 400 / 3, w: 100, h: 200 / 3 } },
+  ]);
+});
+
+test('grid: Space clicks the centre, Shift+Space right-clicks, both back to Normal', () => {
+  const m = makeGrid();
+  m.press(OPT_SLASH);
+  assert.deepEqual(strip(m.press(SPACE)), [{ type: 'gridClick', x: 450, y: 300, button: 'left' }]);
+  assert.equal(m.state().mode, 'normal');
+  m.press(OPT_SLASH, 'q');
+  const acts = m.press(SHIFT_SPACE);
+  assert.deepEqual(strip(acts), [{ type: 'gridClick', x: 150, y: 100, button: 'right' }]);
+  assert.equal(acts[0].takesControl, true);
+  assert.equal(m.state().mode, 'normal');
+});
+
+test('grid: Backspace zooms out one level, and does nothing at the top', () => {
+  const m = makeGrid();
+  m.press(OPT_SLASH);
+  assert.deepEqual(m.press(BACKSPACE), []);
+  m.press('e', 'z');
+  assert.deepEqual(strip(m.press(BACKSPACE)), [{ type: 'grid', rect: { x: 600, y: 0, w: 300, h: 200 } }]);
+  assert.deepEqual(strip(m.press(BACKSPACE)), [{ type: 'grid', rect: { x: 0, y: 0, w: 900, h: 600 } }]);
+  assert.equal(m.state().mode, 'grid');
+});
+
+test('grid: Esc cancels, Ctrl-C cancels and quits, other keys are ignored', () => {
+  const m = makeGrid();
+  m.press(OPT_SLASH);
+  assert.deepEqual(m.press('j', 'f', ':', ENTER, key('Tab')), []);
+  assert.equal(m.state().mode, 'grid');
+  assert.deepEqual(strip(m.press(ESCAPE)), [{ type: 'gridCancel' }]);
+  assert.equal(m.state().mode, 'normal');
+  m.press(OPT_SLASH);
+  assert.deepEqual(strip(m.press(key('c', { ctrl: true }))), [{ type: 'gridCancel' }, { type: 'quit' }]);
+});
+
+test('grid: capitals zoom like lowercase (labels are drawn as capitals)', () => {
+  const m = makeGrid();
+  m.press(OPT_SLASH);
+  assert.deepEqual(strip(m.press('Q')), [{ type: 'grid', rect: { x: 0, y: 0, w: 300, h: 200 } }]);
+});
+
+test('grid: a cell under 6 CSS px is not split further; Space still clicks', () => {
+  const m = makeGrid({ view: { width: 54, height: 54 } });
+  m.press(OPT_SLASH);
+  assert.equal(m.press('s').length, 1); // 18 px cells
+  assert.equal(m.press('s').length, 1); // 6 px cells: still allowed
+  assert.deepEqual(m.press('s'), []); // would be 2 px
+  assert.deepEqual(strip(m.press(SPACE)), [{ type: 'gridClick', x: 27, y: 27, button: 'left' }]);
+});
+
+test('grid: with no page drawn yet, Option-/ says so and stays in Normal', () => {
+  const m = makeGrid({ view: null });
+  assert.deepEqual(strip(m.press(OPT_SLASH)), [{ type: 'error', text: 'grid: no page to show yet' }]);
+  assert.equal(m.state().mode, 'normal');
+});
+
+test('grid: on a standalone browser no action takes control', () => {
+  const m = makeGrid({ agent: false });
+  for (const a of [...m.press(OPT_SLASH, 'q'), ...m.press(SPACE)]) assert.equal(a.takesControl, undefined);
+});
+
+test('grid: setMode out of the grid (a click, a new page) resets it', () => {
+  const m = makeGrid();
+  m.press(OPT_SLASH, 'q');
+  m.setMode('normal');
+  assert.deepEqual(strip(m.press(OPT_SLASH)), [{ type: 'grid', rect: { x: 0, y: 0, w: 900, h: 600 } }]);
+});
+
+test('grid: Option-/ composed as ÷ (Option not sent as Alt) opens it too; g/ does not', () => {
+  const m = makeGrid();
+  assert.deepEqual(strip(m.press('÷')), [{ type: 'grid', rect: { x: 0, y: 0, w: 900, h: 600 } }]);
+  m.press(ESCAPE);
+  assert.deepEqual(strip(m.press('g', '/')).filter((a) => a.type === 'grid'), []);
+  assert.equal(m.state().mode, 'find'); // g then / is just a find
+});
+
+test('grid: Option-/ again closes it without clicking, like vimos', () => {
+  const m = makeGrid();
+  m.press(OPT_SLASH, 'q');
+  assert.deepEqual(strip(m.press(OPT_SLASH)), [{ type: 'gridCancel' }]);
+  assert.equal(m.state().mode, 'normal');
+});
+
+test('grid: Option-/ in Insert goes to the page, not the grid', () => {
+  const m = makeGrid();
+  m.press('i');
+  assert.deepEqual(strip(m.press(OPT_SLASH)).map((a) => a.type), ['pageKey']);
+  assert.equal(m.state().mode, 'insert');
+});

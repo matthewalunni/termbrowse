@@ -149,6 +149,12 @@ termbrowse then prints `Saving your sign-ins…` and keeps Chrome running for 35
 - Login needs a display. On Linux without `DISPLAY` or `WAYLAND_DISPLAY` it exits 1. Sign in on a machine with a screen instead.
 - On macOS, termbrowse starts every Chrome with a mock keychain (`--use-mock-keychain`), so it never prompts for Keychain access. Its saved logins live only in termbrowse's own profiles, not in your Keychain, and every termbrowse profile uses the same cookie key, so a profile copied from the starter still reads the starter's cookies. A starter profile signed in before termbrowse used the mock keychain may lose those sign-ins (its cookies were encrypted with the Keychain key): if so, run `termbrowse login --reset` and sign in again.
 
+### Sign-in pages, bot checks and CAPTCHAs
+
+- **Sign in with `termbrowse login` to keep a sign-in.** A sign-in made inside a `termbrowse <url>` run lasts only for that run, because each run uses a throwaway copy of the starter profile. A page that needs an account, such as a private Claude artifact (`termbrowse https://claude.ai/artifact/…` shows "Sign in to view this page"), needs `termbrowse login <site>` first.
+- **Use the windowed browser for sites behind a bot check.** Headless browsers (`headless = true`, or Linux with no display) are often stopped by checks such as Cloudflare's "Verify you are human". Clicking the box, with the grid or otherwise, doesn't get a headless browser through. In a test, claude.ai held a headless browser on "Performing security verification" indefinitely, while the windowed browser (the default on macOS) went straight to the page with no check. termbrowse doesn't try to get around these checks.
+- **Sign-in pop-ups bring Chrome to the front.** A "Sign in with Google" button usually opens a pop-up window, and on macOS Chrome comes to the front when a page opens a window or tab, even from a window in the background. If your window manager moves Chrome for Testing windows to another workspace (a common way to keep agents' browsers aside, e.g. an AeroSpace `on-window-detected` rule with `move-node-to-workspace`), signing in takes you to that workspace, and so does `termbrowse login`. Finish signing in there and switch back: the pane shows the signed-in page.
+
 ## Configuration
 
 termbrowse reads `$TERMBROWSE_CONFIG` or, if that is unset, `$XDG_CONFIG_HOME/termbrowse/config.toml` (default `~/.config/termbrowse/config.toml`). The file is optional. These are all the keys, with their defaults:
@@ -217,6 +223,7 @@ The viewer works like Vimium: in **Normal** mode letters are commands, and in **
 | `:` line | `:<typed>█ · Esc cancel` | `:` | a command, then Enter; `Esc` or Backspace on an empty line cancels |
 | find | `/<typed>█ · Esc cancel` | `/` | text, then Enter: `match <i>/<n>` or `no matches`; an empty line repeats the last find; `Esc` cancels |
 | hints | `f: type a label · Esc cancel` | `f`, `F` | a label clicks its link or field; `Esc` cancels |
+| grid | `grid: q w e / a s d / z x c · Space click · Esc cancel · Backspace out` | `Option-/` (Alt-/) | see [The grid](#the-grid) |
 | help | `help · any key to close` | `?`, `:help` | any key closes it |
 
 ### Normal keys
@@ -233,6 +240,7 @@ The same table as the help screen (`?`). A two-key sequence (`gg`, `gi`, `gt`, `
 | `gg` `G` | top / bottom |
 | `f` `F` | link hints: type a label to click it (`F`: in a new tab) |
 | `gi` | focus the first text field (Insert) |
+| `Option-/` | grid: `q w e` / `a s d` / `z x c` zoom in, `Space` click (`Shift`: right), `Backspace` out |
 | `i` | Insert: keys go to the page |
 | `/` `n` `N` | find; next / previous match |
 | `H` `L` | back / forward |
@@ -244,7 +252,21 @@ The same table as the help screen (`?`). A two-key sequence (`gg`, `gi`, `gt`, `
 | `:esc` | send Escape to the page |
 | `?` | this help |
 
-Other letters do nothing in Normal; they never reach the page. Link hints and find cover the top document only, not pages inside iframes.
+Other letters do nothing in Normal; they never reach the page. Link hints and find cover the top document only, not pages inside iframes; the grid reaches anything on screen, iframes included.
+
+### The grid
+
+`Option-/` (Alt-/) clicks anywhere without a mouse, including where link hints find nothing: a checkbox inside another site's frame, a canvas, a map. A bot check's "Verify you are human" box may still refuse a click; see [Sign-in pages, bot checks and CAPTCHAs](#sign-in-pages-bot-checks-and-captchas). It opens from Normal mode and uses the same keys as the [vimos](https://github.com/matthewalunni/vimos) grid, which `Option-/` also opens. If vimos is installed and bound to `Option-/`, its grid opens instead and covers the whole terminal window. Its click still reaches the page, since the viewer passes clicks on the image to the page. Without vimos, termbrowse's own grid opens, covering only the page. Terminals that don't send Option as Alt (Kitty's default on macOS) type `÷` for `Option-/`; termbrowse takes that as `Option-/` too.
+
+| Key | Does |
+| --- | --- |
+| `q w e` / `a s d` / `z x c` | zoom into that cell (drawn as capitals, typed lowercase) |
+| `Space` | click the centre of the current area |
+| `Shift+Space` | right-click it (needs the Kitty keyboard protocol: Kitty, Ghostty, Herdr) |
+| `Backspace` | zoom back out one level |
+| `Esc`, `Option-/` | close the grid without clicking |
+
+The grid covers the page, splits it 3×3, and each letter splits that cell again. A cell under 6 CSS pixels is not split further; press `Space`. The grid closes after 10 seconds without a key, when the page navigates, on a click, and when you quit. On an agent's browser, opening the grid takes control like `f` does.
 
 ### `:` commands
 

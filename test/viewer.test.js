@@ -1789,3 +1789,100 @@ test('watch only on an agent browser at about:blank: the status row says blank p
 });
 
 exitGuard();
+
+// --- grid (Option-/) ---
+
+const gridRects = () => evals('showGridInPage').map((m) => JSON.parse(/, (\{[^}]*\}), "__termbrowse_grid"\)$/.exec(m.params.expression)[1]));
+const standaloneOpts = (home) => ({ env: { HOME: home } });
+const OPT_SLASH = `${ESC}[47;3u`; // Option-/ (Alt-/) in the Kitty keyboard protocol
+const SHIFT_SPACE = `${ESC}[32;2u`; // Shift+Space in the Kitty keyboard protocol
+
+test('vim: Option-/ draws a 3×3 grid over the page; a letter zooms; Space removes it, then clicks the centre', async () => {
+  const home = await tmpHome();
+  const p0 = paths({ HOME: home });
+  const { t, p } = await startVim(agentOpts(home));
+  t.stdin.write(OPT_SLASH);
+  await until(() => gridRects().length === 1 && lastStatus(t)?.startsWith('grid: q w e'));
+  assert.deepEqual(gridRects()[0], { x: 0, y: 0, w: W, h: H });
+  await untilAsync(async () => (await readControl('ag1', p0)).held); // the grid acts on the agent's page
+  t.stdin.write('c');
+  await until(() => gridRects().length === 2);
+  assert.deepEqual(gridRects()[1], { x: (W / 3) * 2, y: (H / 3) * 2, w: W / 3, h: H / 3 });
+  t.stdin.write(' ');
+  await until(() => mouse().length === 2);
+  const [down, up] = mouse();
+  const cx = Math.round((W / 3) * 2 + W / 6), cy = Math.round((H / 3) * 2 + H / 6);
+  assert.deepEqual([down.type, down.x, down.y, down.button, down.buttons], ['mousePressed', cx, cy, 'left', 1]);
+  assert.deepEqual([up.type, up.x, up.y, up.button], ['mouseReleased', cx, cy, 'left']);
+  const order = fake.received.map((m) => (m.method === 'Runtime.evaluate' ? /^\(function (\w+)/.exec(m.params.expression)?.[1] : m.method));
+  assert.ok(order.indexOf('removeGridInPage') >= 0 && order.indexOf('removeGridInPage') < order.indexOf('Input.dispatchMouseEvent'), 'grid removed before the click');
+  await until(() => (lastStatus(t) ?? '').startsWith('NORMAL'));
+  t.signals.emit('SIGTERM');
+  assert.equal(await p, 0);
+});
+
+test('vim: grid Shift+Space right-clicks; Backspace zooms out', async () => {
+  const home = await tmpHome();
+  const { t, p } = await startVim(standaloneOpts(home));
+  t.stdin.write(OPT_SLASH);
+  await until(() => gridRects().length === 1);
+  t.stdin.write('q');
+  await until(() => gridRects().length === 2);
+  t.stdin.write('\x7f'); // Backspace
+  await until(() => gridRects().length === 3);
+  assert.deepEqual(gridRects()[2], { x: 0, y: 0, w: W, h: H });
+  t.stdin.write(SHIFT_SPACE);
+  await until(() => mouse().length === 2);
+  const [down] = mouse();
+  assert.deepEqual([down.x, down.y, down.button, down.buttons], [Math.round(W / 2), Math.round(H / 2), 'right', 2]);
+  t.signals.emit('SIGTERM');
+  assert.equal(await p, 0);
+});
+
+test('vim: the grid is removed on Esc, after the idle time, on navigation and on Ctrl-C, with no click', async () => {
+  const home = await tmpHome();
+  const open = async (t, n) => {
+    t.stdin.write(OPT_SLASH);
+    await until(() => gridRects().length === n && (lastStatus(t) ?? '').startsWith('grid: q w e / a s d / z x c · Space click · Esc cancel'));
+  };
+  { // Esc
+    const { t, p } = await startVim(standaloneOpts(home));
+    await open(t, 1);
+    t.stdin.write(ESC_KEY);
+    await until(() => evals('removeGridInPage').length === 1);
+    await until(() => (lastStatus(t) ?? '').startsWith('NORMAL'));
+    t.stdin.write('q'); // Normal again: q is not a grid cell
+    await sleep(50);
+    assert.equal(gridRects().length, 1);
+    t.signals.emit('SIGTERM');
+    assert.equal(await p, 0);
+    await fake.close();
+  }
+  { // idle
+    const { t, p } = await startVim({ ...standaloneOpts(home), gridIdleMs: 150 });
+    await open(t, 1);
+    await until(() => evals('removeGridInPage').length === 1, 2000);
+    await until(() => (lastStatus(t) ?? '').startsWith('NORMAL'));
+    t.signals.emit('SIGTERM');
+    assert.equal(await p, 0);
+    await fake.close();
+  }
+  { // navigation
+    const { t, p } = await startVim(standaloneOpts(home));
+    await open(t, 1);
+    fake.send({ method: 'Page.frameNavigated', params: { frame: { id: 'F', url: 'https://example.com/next' } } });
+    await until(() => evals('removeGridInPage').length === 1);
+    await until(() => (lastStatus(t) ?? '').startsWith('NORMAL'));
+    t.signals.emit('SIGTERM');
+    assert.equal(await p, 0);
+    await fake.close();
+  }
+  { // Ctrl-C quits
+    const { t, p } = await startVim(standaloneOpts(home));
+    await open(t, 1);
+    t.stdin.write('\x03');
+    assert.equal(await p, 0);
+    assert.equal(evals('removeGridInPage').length, 1);
+  }
+  assert.equal(mouse().length, 0);
+});

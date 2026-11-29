@@ -2,7 +2,7 @@
 // Takes InputParser events (src/input.js) and returns actions for the viewer to run.
 //
 // Modes: 'normal' and 'insert', plus transient sub-states 'command' (after ':'), 'find'
-// (after '/'), 'hints' (after f/F) and 'help' (after ? or :help).
+// (after '/'), 'hints' (after f/F), 'grid' (after Option-/) and 'help' (after ? or :help).
 //
 // Actions that change the agent's page carry takesControl: true on agent browsers (never on
 // standalone ones). A {type:'line'} action carries the status-line text while the user types
@@ -13,8 +13,12 @@
 
 export const SEQUENCE_TIMEOUT_MS = 1000;
 export const SCROLL_STEP = 60;
+export const GRID_MIN_CELL = 6; // CSS px: a cell smaller than this is not split further
 
-const MODES = new Set(['normal', 'insert', 'command', 'find', 'hints', 'help']);
+const MODES = new Set(['normal', 'insert', 'command', 'find', 'hints', 'grid', 'help']);
+
+// The grid's cells, as in vimos: q w e / a s d / z x c, each [column, row].
+const GRID_CELLS = { q: [0, 0], w: [1, 0], e: [2, 0], a: [0, 1], s: [1, 1], d: [2, 1], z: [0, 2], x: [1, 2], c: [2, 2] };
 
 // Keys that pass through to the page in Normal (Vimium-style), besides Ctrl/Alt/Cmd combinations.
 const PASS_THROUGH = new Set([
@@ -54,12 +58,18 @@ const SEQUENCES = {
   },
 };
 
+// Option-/ opens the grid, as in vimos (where vimos is installed, its own hotkey takes the chord
+// first). Option as Alt sends Alt-/; macOS terminals that compose Option keys send ÷ instead.
+const isGridKey = (ev) => !ev.ctrl && !ev.meta && ((ev.key === '/' && ev.alt) || ev.key === '÷');
 const isCtrlC = (ev) => ev.ctrl && !ev.alt && !ev.meta && ev.key.toLowerCase() === 'c';
 const hasMods = (ev) => ev.ctrl || ev.alt || ev.meta;
 const printable = (ev) => typeof ev.text === 'string' && ev.text.length > 0 && !hasMods(ev);
 
-export function createModes({ agent = false, holding = () => false } = {}) {
+// viewport(): the page's CSS size ({width, height}), or null before the first frame; the grid
+// works in those pixels, which are what Input.dispatchMouseEvent takes.
+export function createModes({ agent = false, holding = () => false, viewport = () => null } = {}) {
   let mode = 'normal';
+  let grid = []; // the grid's areas, outermost first: {x, y, w, h}
   let pending = '';
   let pendingAt = 0;
   let line = '';
@@ -143,6 +153,48 @@ export function createModes({ agent = false, holding = () => false } = {}) {
     return [];
   }
 
+  function openGrid() {
+    const v = viewport();
+    if (!v || !(v.width > 0) || !(v.height > 0)) return [act({ type: 'error', text: 'grid: no page to show yet' })];
+    mode = 'grid';
+    grid = [{ x: 0, y: 0, w: v.width, h: v.height }];
+    return [act({ type: 'grid', rect: grid[0] }, true)];
+  }
+
+  // Grid keys (vimos's): a cell letter zooms in, Backspace out, Space clicks the centre
+  // (Shift+Space right-clicks), Esc cancels. Anything else is ignored while the grid is up.
+  function gridKey(ev) {
+    const leave = () => { mode = 'normal'; grid = []; };
+    if (isCtrlC(ev)) {
+      leave();
+      return [act({ type: 'gridCancel' }), act({ type: 'quit' })];
+    }
+    if (ev.key === 'Escape' || isGridKey(ev)) { // Option-/ again closes it, like vimos's hotkeys
+      leave();
+      return [act({ type: 'gridCancel' })];
+    }
+    if (hasMods(ev)) return [];
+    const top = grid[grid.length - 1];
+    if (ev.key === ' ') {
+      leave();
+      const at = { x: Math.round(top.x + top.w / 2), y: Math.round(top.y + top.h / 2) };
+      return [act({ type: 'gridClick', ...at, button: ev.shift ? 'right' : 'left' }, true)];
+    }
+    if (ev.key === 'Backspace') {
+      if (grid.length === 1) return [];
+      grid.pop();
+      return [act({ type: 'grid', rect: grid[grid.length - 1] }, true)];
+    }
+    const cell = printable(ev) && GRID_CELLS[ev.key.toLowerCase()];
+    if (!cell) return [];
+    const w = top.w / 3;
+    const h = top.h / 3;
+    if (w < GRID_MIN_CELL || h < GRID_MIN_CELL) return []; // too small to split: Space clicks it
+    const rect = { x: top.x + cell[0] * w, y: top.y + cell[1] * h, w, h };
+    grid.push(rect);
+    return [act({ type: 'grid', rect }, true)];
+  }
+
   function normalKey(ev, now) {
     if (pending) {
       const first = pending;
@@ -153,6 +205,7 @@ export function createModes({ agent = false, holding = () => false } = {}) {
       // Not a sequence: handle the key on its own (never swallow it).
     }
     if (isCtrlC(ev)) return [act({ type: 'quit' })];
+    if (isGridKey(ev)) return openGrid();
     if (ev.key === 'Escape') return holding() ? [act({ type: 'handBack' })] : [];
     if (hasMods(ev) || PASS_THROUGH.has(ev.key)) return [act({ type: 'pageKey', ev }, true)];
     if (!printable(ev)) return [];
@@ -213,6 +266,7 @@ export function createModes({ agent = false, holding = () => false } = {}) {
         return [act({ type: 'pageKey', ev }, true)];
       case 'command': case 'find': return lineKey(ev);
       case 'hints': return hintsKey(ev);
+      case 'grid': return gridKey(ev);
       case 'help':
         mode = 'normal';
         return isCtrlC(ev) ? [act({ type: 'helpClose' }), act({ type: 'quit' })] : [act({ type: 'helpClose' })];
@@ -230,6 +284,7 @@ export function createModes({ agent = false, holding = () => false } = {}) {
     setMode(next) {
       if (!MODES.has(next)) throw new Error(`unknown mode: ${next}`);
       mode = next;
+      if (next !== 'grid') grid = [];
       clearPending();
       line = '';
     },
