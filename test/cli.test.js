@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeUrl, runBrowse } from '../src/commands/browse.js';
+import { resolveTarget } from '../src/pageops.js';
 import { kindOfPort, runView } from '../src/commands/view.js';
 import { runLogin } from '../src/commands/login.js';
 import { browserVersion, listTargets } from '../src/cdp.js';
@@ -130,6 +131,37 @@ test('normalizeUrl adds a scheme where one is missing', () => {
   assert.equal(normalizeUrl('file:///x'), 'file:///x');
   assert.equal(normalizeUrl('http://localhost:3000'), 'http://localhost:3000');
   assert.equal(normalizeUrl('about:blank'), 'about:blank');
+});
+
+test('resolveTarget opens files on disk as file:// and leaves the rest to normalizeUrl', async () => {
+  const dir = join(tmp, 'pages dir');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'example.html'), '<h1>hi</h1>');
+  await writeFile(join(dir, 'README'), 'x');
+  const opts = { cwd: dir, home: tmp };
+  const fileUrl = 'file://' + encodeURI(join(dir, 'example.html'));
+  assert.equal(resolveTarget('example.html', opts), fileUrl);
+  assert.equal(resolveTarget('./example.html', opts), fileUrl);
+  assert.equal(resolveTarget(join(dir, 'example.html'), opts), fileUrl);
+  assert.equal(resolveTarget('~/pages dir/example.html', opts), fileUrl);
+  assert.equal(resolveTarget('README', opts), 'file://' + encodeURI(join(dir, 'README')));
+  assert.equal(resolveTarget('.', opts), 'file://' + encodeURI(dir));
+  // Not on disk: a site, unless it is written as a path.
+  assert.equal(resolveTarget('example.com', opts), 'https://example.com');
+  assert.equal(resolveTarget('localhost:3000', opts), 'http://localhost:3000');
+  assert.equal(resolveTarget('file:///x', opts), 'file:///x');
+  for (const missing of ['missing.html', 'page.htm', './x', '../x', '/nope/x', '~/nope']) {
+    assert.throws(() => resolveTarget(missing, opts), new RegExp(`no such file: ${missing.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}`));
+  }
+});
+
+test('a local file argument is browsed; a missing one fails before any Chrome starts', async () => {
+  const page = join(tmp, 'local.html');
+  await writeFile(page, '<h1>hi</h1>');
+  assert.match((await run([page])).stderr, /doesn't support Kitty graphics/);
+  const r = await run(['nope.html']);
+  assert.equal(r.code, 1);
+  assert.equal(r.stderr, 'termbrowse: no such file: nope.html\n');
 });
 
 test('view with both --port and --agent is a usage error', async () => {

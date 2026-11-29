@@ -5,7 +5,7 @@ import { paths } from '../paths.js';
 import { loadConfig, effectiveHeadless } from '../config.js';
 import { launchChrome } from '../chrome.js';
 import { listTargets, browserVersion, CdpSession } from '../cdp.js';
-import { normalizeUrl } from './browse.js';
+import { resolveTarget } from '../pageops.js';
 import { UsageError, parse } from './usage.js';
 
 const POLL_MS = 500;
@@ -57,7 +57,7 @@ export async function runLogin(
 
   const chrome = await launchChrome({
     profileDir: p.starter,
-    url: positionals[0] ? normalizeUrl(positionals[0]) : 'about:blank',
+    url: positionals[0] ? resolveTarget(positionals[0]) : 'about:blank',
     headless: false,
     background: false, // the user types into this window, so it should come to the front
     windowSize: cfg.chrome.windowSize,

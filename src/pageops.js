@@ -3,6 +3,11 @@
 // Runtime.evaluate; the page functions below are serialised with Function.prototype.toString, so
 // they must stay self-contained (no closures over this module).
 
+import { statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
 const ALPHABET = 'asdfghjkl';
 const OVERLAY_ID = '__termbrowse_hints';
 
@@ -12,6 +17,21 @@ export function normalizeUrl(input) {
   if (/^(localhost|127\.0\.0\.1)(:\d+)?([/?#]|$)/i.test(s)) return `http://${s}`;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /^(about|data|blob|javascript|view-source|chrome):/i.test(s)) return s;
   return `https://${s}`;
+}
+
+const hasScheme = (s) => /^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /^(about|data|blob|javascript|view-source|chrome):/i.test(s);
+// Written as a path: never a host name, so a missing one is an error rather than a site.
+const looksLikePath = (s) => /^(\/|\.{1,2}\/|~\/)/.test(s) || /\.x?html?$/i.test(s);
+
+// `termbrowse <url|file>`: a file or folder on disk (relative to cwd, ~/ expanded) opens as a
+// file:// URL; anything else goes through normalizeUrl. Throws for a path that does not exist.
+export function resolveTarget(input, { cwd = process.cwd(), home = homedir() } = {}) {
+  const s = String(input).trim();
+  if (hasScheme(s)) return s;
+  const path = resolve(cwd, s.startsWith('~/') ? resolve(home, s.slice(2)) : s);
+  if (statSync(path, { throwIfNoEntry: false })) return pathToFileURL(path).href;
+  if (looksLikePath(s)) throw new Error(`no such file: ${s}`);
+  return normalizeUrl(s);
 }
 
 // OSC 52 clipboard write: ESC ] 52 ; c ; <base64> BEL.
