@@ -24,7 +24,8 @@ Offer to open the viewer in a pane beside your own. This splits your pane even i
 ```sh
 pane=$(herdr-app ls | jq -r --arg t "$HC_TERMINAL_ID" \
   '[.spaces[].tabs[].terminals[] | select(.terminal == $t) | .pane][0] // empty')
-herdr-app do pane.split --direction right ${pane:+--pane $pane} \
+set --; [ -n "$pane" ] && set -- --pane "$pane"   # not ${pane:+...}: zsh would pass it as one word
+herdr-app do pane.split --direction right "$@" \
   --argv "[\"termbrowse\",\"view\",\"--agent\",\"$HC_TERMINAL_ID\"]"
 ```
 
