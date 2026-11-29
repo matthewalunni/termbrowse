@@ -43,6 +43,8 @@ export async function runLogin(
 ) {
   const { values, positionals } = parse(args, { reset: { type: 'boolean' } });
   if (positionals.length > 1) throw new UsageError(`login: unexpected argument ${positionals[1]}`);
+  // Before --reset: a mistyped file must not cost the starter profile.
+  const url = positionals[0] ? resolveTarget(positionals[0]) : 'about:blank';
   const p = paths(env);
   const cfg = await loadConfig(env);
   // Always a window, even when headless is configured; only a missing display stops it.
@@ -57,7 +59,7 @@ export async function runLogin(
 
   const chrome = await launchChrome({
     profileDir: p.starter,
-    url: positionals[0] ? resolveTarget(positionals[0]) : 'about:blank',
+    url,
     headless: false,
     background: false, // the user types into this window, so it should come to the front
     windowSize: cfg.chrome.windowSize,

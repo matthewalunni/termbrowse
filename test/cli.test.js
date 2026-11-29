@@ -150,6 +150,12 @@ test('resolveTarget opens files on disk as file:// and leaves the rest to normal
   assert.equal(resolveTarget('example.com', opts), 'https://example.com');
   assert.equal(resolveTarget('localhost:3000', opts), 'http://localhost:3000');
   assert.equal(resolveTarget('file:///x', opts), 'file:///x');
+  assert.equal(resolveTarget('example.com/docs/index.html', opts), 'https://example.com/docs/index.html');
+  assert.equal(resolveTarget('localhost:3000/page.html', opts), 'http://localhost:3000/page.html');
+  // stat errors other than ENOENT (ENAMETOOLONG, ENOTDIR) mean "not on disk", not a crash
+  assert.equal(resolveTarget(`example.com/${'q'.repeat(300)}`, opts), `https://example.com/${'q'.repeat(300)}`);
+  assert.throws(() => resolveTarget('README/x.html', opts), /no such file: README\/x\.html/);
+  assert.throws(() => resolveTarget('pages/missing.html', opts), /no such file/);
   for (const missing of ['missing.html', 'page.htm', './x', '../x', '/nope/x', '~/nope']) {
     assert.throws(() => resolveTarget(missing, opts), new RegExp(`no such file: ${missing.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}`));
   }
@@ -162,6 +168,15 @@ test('a local file argument is browsed; a missing one fails before any Chrome st
   const r = await run(['nope.html']);
   assert.equal(r.code, 1);
   assert.equal(r.stderr, 'termbrowse: no such file: nope.html\n');
+});
+
+test('login --reset with a missing file fails before removing the starter profile', async () => {
+  const loginEnv = { ...env, XDG_STATE_HOME: join(tmp, 'login-reset-state') };
+  const lp = paths(loginEnv);
+  await mkdir(lp.starter, { recursive: true });
+  await writeFile(join(lp.starter, 'keep'), 'x');
+  await assert.rejects(runLogin(['--reset', './pgae.html'], { stdout: new PassThrough(), stderr: new PassThrough(), env: loginEnv }), /no such file: \.\/pgae\.html/);
+  assert.ok(await stat(join(lp.starter, 'keep')));
 });
 
 test('view with both --port and --agent is a usage error', async () => {

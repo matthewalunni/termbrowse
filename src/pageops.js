@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 const ALPHABET = 'asdfghjkl';
 const OVERLAY_ID = '__termbrowse_hints';
 
-// `termbrowse <url>` and `:o <url>`: a scheme where one is missing.
+// `:o <url>`, and `termbrowse <url>` via resolveTarget: a scheme where one is missing.
 export function normalizeUrl(input) {
   const s = String(input).trim();
   if (/^(localhost|127\.0\.0\.1)(:\d+)?([/?#]|$)/i.test(s)) return `http://${s}`;
@@ -20,8 +20,13 @@ export function normalizeUrl(input) {
 }
 
 const hasScheme = (s) => /^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /^(about|data|blob|javascript|view-source|chrome):/i.test(s);
-// Written as a path: never a host name, so a missing one is an error rather than a site.
-const looksLikePath = (s) => /^(\/|\.{1,2}\/|~\/)/.test(s) || /\.x?html?$/i.test(s);
+// Written as a path: never a host name, so a missing one is an error rather than a site. A
+// name ending in .html is a path unless it starts with a host (example.com/a.html, localhost:3000/a.html).
+const looksLikeHost = (seg) => /[.:]/.test(seg) || seg.toLowerCase() === 'localhost';
+const looksLikePath = (s) => /^(\/|\.{1,2}\/|~\/)/.test(s) || (/\.x?html?$/i.test(s) && !(s.includes('/') && looksLikeHost(s.split('/')[0])));
+const onDisk = (path) => {
+  try { return !!statSync(path, { throwIfNoEntry: false }); } catch { return false; } // ENAMETOOLONG, ENOTDIR, EACCES: not a file to open
+};
 
 // `termbrowse <url|file>`: a file or folder on disk (relative to cwd, ~/ expanded) opens as a
 // file:// URL; anything else goes through normalizeUrl. Throws for a path that does not exist.
@@ -29,7 +34,7 @@ export function resolveTarget(input, { cwd = process.cwd(), home = homedir() } =
   const s = String(input).trim();
   if (hasScheme(s)) return s;
   const path = resolve(cwd, s.startsWith('~/') ? resolve(home, s.slice(2)) : s);
-  if (statSync(path, { throwIfNoEntry: false })) return pathToFileURL(path).href;
+  if (onDisk(path)) return pathToFileURL(path).href;
   if (looksLikePath(s)) throw new Error(`no such file: ${s}`);
   return normalizeUrl(s);
 }
