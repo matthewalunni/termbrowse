@@ -16,8 +16,9 @@ const USAGE = `Usage: termbrowse <url> [--fill | --no-fill] [--watch]
        termbrowse doctor
        termbrowse --version
 
-termbrowse <url> opens the page in a fresh browser drawn in this terminal; the profile is a
-copy of the login profile and is thrown away on exit. Sign in with \`termbrowse login\`.
+termbrowse <url> opens the page in a fresh browser drawn in this terminal; a file or folder on
+disk (termbrowse page.html) opens as file://. The profile is a copy of the login profile and is
+thrown away on exit. Sign in with \`termbrowse login\`.
 --fill lays the page out at the pane's size, --no-fill keeps the browser's own; the default
 comes from [view] fill_pane / fill_pane_for_agents in the config.
 --watch only draws the page: no mouse or keys reach it, so it never takes control of an
@@ -58,15 +59,18 @@ async function main(argv) {
     const { values, positionals } = parse(argv, { ...FILL_OPTIONS, watch: { type: 'boolean' } });
     const [url, extra] = positionals;
     if (url === undefined) throw new UsageError('missing URL');
-    // A bare word that can't be a URL is a mistyped command (`termbrowse agnets`), not a site.
-    if (!/[.:/]/.test(url) && url.toLowerCase() !== 'localhost') {
+    const { existsSync } = await import('node:fs');
+    // A bare word that can't be a URL or a file here is a mistyped command (`termbrowse agnets`).
+    if (!/[.:/]/.test(url) && url.toLowerCase() !== 'localhost' && !existsSync(url)) {
       process.stderr.write(`termbrowse: unknown command ${url}\n${USAGE}`);
       return 2;
     }
     if (extra !== undefined) throw new UsageError(`unexpected argument ${extra} after the URL`);
     const fill = fillFlag(values);
+    const { resolveTarget } = await import('../src/pageops.js');
+    const target = resolveTarget(url); // a missing file fails here, before any Chrome starts
     const { runBrowse } = await import('../src/commands/browse.js');
-    return await runBrowse(url, { fill, watch: !!values.watch });
+    return await runBrowse(target, { fill, watch: !!values.watch });
   } catch (err) {
     if (err instanceof UsageError) {
       process.stderr.write(`termbrowse: ${err.message}\n${USAGE}`);

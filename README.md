@@ -41,7 +41,10 @@ Chrome for Testing downloads to `~/.cache/termbrowse` the first time something n
 ```sh
 termbrowse example.com
 termbrowse localhost:3000        # localhost and 127.0.0.1 get http://
+termbrowse example.html          # a file or folder on disk opens as file://
 ```
+
+An argument that names a file or folder on disk (relative to the current directory, `~/` expanded) opens as a `file://` URL. One written as a path (starting with `/`, `./`, `../` or `~/`, or ending in `.html` or `.htm`) that doesn't exist is an error (`termbrowse: no such file: …`, exit 1) rather than a website; `example.com/page.html` still opens the site. A file or folder on disk wins over a site of the same name, so add `https://` to reach the site. Local files work from the command line only: `:o` in the viewer opens URLs.
 
 This starts a Chrome for Testing of its own and draws the page in the terminal. In a terminal that can't draw Kitty graphics it says so and exits 2 before starting any Chrome. The viewer has vim-style keys (see [Using the page](#using-the-page)): type `:q` and Enter to quit, or press Ctrl-C (except in Insert mode, where Ctrl-C goes to the page). Quitting closes that Chrome. The last row is a status line with the mode, the URL and the main keys, e.g. `NORMAL · <url> · f links · i insert · :q quit · ? help`, or `paused` (the pane is too small) or `disconnected` (Chrome went away). When a new tab opens (a popup, or a page an agent opens with `new_page`), the viewer switches to it, and when that tab closes it goes back to the tab it was showing before.
 
