@@ -3,6 +3,7 @@ import { paths } from '../paths.js';
 import { loadConfig } from '../config.js';
 import { findEntry, readRegistry } from '../registry.js';
 import { runViewer } from '../viewer.js';
+import { createCookieSync } from '../cookies.js';
 import { UsageError, parse } from './usage.js';
 import { FILL_OPTIONS, fillFlag, resolveFill } from './fill.js';
 
@@ -46,6 +47,11 @@ export async function runView(args, { stderr = process.stderr, env = process.env
   }
   const kind = values.agent !== undefined ? 'agent' : kindOf(entry);
   const cfg = await loadConfig(env);
+  const agentId = kindOf(entry) === 'agent' ? entry.agentId : null;
+  // Sign-ins made during a takeover go to the shared jar and the other agents.
+  const cookieSync = agentId && cfg.agents.shareCookies
+    ? createCookieSync({ port, p: paths(env), shareLocal: cfg.agents.shareLocal, log: (m) => stderr.write(`termbrowse: ${m}\n`) })
+    : null;
   return viewer({
     port,
     match: values.tab,
@@ -54,6 +60,7 @@ export async function runView(args, { stderr = process.stderr, env = process.env
     fill: resolveFill({ kind, ...cfg.view, flag }),
     interactive: !values.watch && cfg.view.interactive, // watch only: no input, never takes control
     // Control (and the agent's wait) applies to agent browsers only.
-    control: { agentId: kindOf(entry) === 'agent' ? entry.agentId : null, idleReturnMs: cfg.control.idleReturnMs },
+    control: { agentId, idleReturnMs: cfg.control.idleReturnMs },
+    cookieSync,
   });
 }

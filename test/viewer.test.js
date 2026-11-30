@@ -2,6 +2,7 @@ import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { STOP_SYNC_MS } from '../src/cookies.js';
 import { runViewer, nextEveryNth, keyQuits, followable, escFlushMs, MODES_OFF, helpLines } from '../src/viewer.js';
 import { kittyQuery, leaveScreen, deleteAll } from '../src/kitty.js';
 import { startFakeCdp } from './helpers/fake-cdp.js';
@@ -1786,6 +1787,75 @@ test('watch only on an agent browser at about:blank: the status row says blank p
   await until(() => (lastStatus(t) ?? '').startsWith('agent · blank page · waiting for the agent · '));
   t.stdin.write('q');
   assert.equal(await p, 0);
+});
+
+
+// --- shared sign-ins: a takeover's sign-ins reach the jar ---
+function fakeSync({ hang = false } = {}) {
+  const calls = [];
+  return {
+    calls,
+    capture: async () => { calls.push('capture'); },
+    sync: () => { calls.push('sync'); return hang ? new Promise(() => {}) : Promise.resolve(); },
+  };
+}
+
+test('cookies: a takeover captures a baseline; handing back syncs after the release', async () => {
+  const home = await tmpHome();
+  const p0 = paths({ HOME: home });
+  const cs = fakeSync();
+  let heldAtSync = null;
+  const sync = cs.sync;
+  cs.sync = async () => { heldAtSync = (await readControl('ag1', p0)).held; return sync(); };
+  const { t, p } = await startInteractive({ ...agentOpts(home), cookieSync: cs });
+  click(t, 10, 5);
+  await untilAsync(async () => (await readControl('ag1', p0)).held);
+  assert.deepEqual(cs.calls, ['capture']);
+  click(t, 11, 5); // still the same takeover
+  await sleep(50);
+  assert.deepEqual(cs.calls, ['capture']);
+  t.stdin.write(`${ESC}[27u`);
+  await until(() => cs.calls.length === 2);
+  assert.deepEqual(cs.calls, ['capture', 'sync']);
+  assert.equal(heldAtSync, false, 'synced after control was handed back');
+  t.signals.emit('SIGTERM');
+  assert.equal(await p, 0);
+});
+
+test('cookies: an idle return syncs too', async () => {
+  const home = await tmpHome();
+  const cs = fakeSync();
+  const { t, p } = await startInteractive({ ...agentOpts(home, { idleReturnMs: 100 }), cookieSync: cs });
+  click(t, 10, 5);
+  await until(() => cs.calls.includes('sync'), 2000);
+  assert.deepEqual(cs.calls, ['capture', 'sync']);
+  t.signals.emit('SIGTERM');
+  assert.equal(await p, 0);
+});
+
+test('cookies: quitting while holding control syncs, and a hung sync does not hold up the exit', async () => {
+  const home = await tmpHome();
+  const p0 = paths({ HOME: home });
+  const cs = fakeSync({ hang: true });
+  const { t, p } = await startInteractive({ ...agentOpts(home), cookieSync: cs });
+  click(t, 10, 5);
+  await untilAsync(async () => (await readControl('ag1', p0)).held);
+  const t0 = Date.now();
+  t.signals.emit('SIGTERM');
+  assert.equal(await p, 0);
+  assert.ok(Date.now() - t0 < STOP_SYNC_MS + 1000, `took ${Date.now() - t0} ms`);
+  assert.deepEqual(cs.calls, ['capture', 'sync']);
+});
+
+test('cookies: a standalone viewer never calls the cookie sync', async () => {
+  const home = await tmpHome();
+  const cs = fakeSync();
+  const { t, p } = await startInteractive({ env: { HOME: home }, control: { agentId: null, idleReturnMs: 300_000 }, cookieSync: cs });
+  click(t, 10, 5);
+  await sleep(100);
+  t.stdin.write(':q\r');
+  assert.equal(await p, 0);
+  assert.deepEqual(cs.calls, []);
 });
 
 exitGuard();

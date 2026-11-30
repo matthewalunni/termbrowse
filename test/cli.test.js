@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizeUrl, runBrowse } from '../src/commands/browse.js';
 import { resolveTarget } from '../src/pageops.js';
 import { kindOfPort, runView } from '../src/commands/view.js';
+import { mergeIntoJar, readJar, readCookies, applyCookies } from '../src/cookies.js';
 import { runLogin } from '../src/commands/login.js';
 import { browserVersion, listTargets } from '../src/cdp.js';
 import { freePort } from '../src/chrome.js';
@@ -666,6 +667,46 @@ test('browse passes null as the control agent id (standalone browsers never writ
   assert.equal(opts.interactive, false, '--watch');
   assert.equal(opts.control.agentId, null);
   assert.equal(opts.control.idleReturnMs, 300_000);
+});
+
+
+test('view passes a cookie sync for agent browsers only, and none when share_cookies = false', async () => {
+  const [a, b] = [fakeChrome().pid, fakeChrome().pid];
+  await upsertEntry({ agentId: 'cs-agent', pid: a, port: 40021, profileDir: '/x', kind: 'agent' }, p);
+  await upsertEntry({ agentId: 'standalone-cs', pid: b, port: 40022, profileDir: '/y', kind: 'standalone' }, p);
+  const off = join(tmp, 'share-off.toml');
+  await writeFile(off, '[agents]\nshare_cookies = false\n');
+  const seen = [];
+  const viewer = async (opts) => { seen.push(opts); return 0; };
+  try {
+    for (const [args, extraEnv] of [[['--agent', 'cs-agent'], {}], [['--port', '40021'], {}], [['--port', '40022'], {}], [['--port', '40023'], {}], [['--agent', 'cs-agent'], { TERMBROWSE_CONFIG: off }]]) {
+      assert.equal(await runView(args, { env: { ...env, ...extraEnv }, viewer, stderr: new PassThrough() }), 0);
+    }
+  } finally {
+    await removeEntry('cs-agent', p);
+    await removeEntry('standalone-cs', p);
+  }
+  const has = seen.map((o) => !!o.cookieSync);
+  assert.deepEqual(has, [true, true, false, false, false]);
+  assert.equal(typeof seen[0].cookieSync.sync, 'function');
+});
+
+test('browse: the jar is applied at launch and its own new cookies reach the jar on quit', { skip, timeout: 120_000 }, async () => {
+  await mergeIntoJar([{ name: 'fromjar', value: 'j', domain: 'jar.example', path: '/', secure: true, httpOnly: false, session: true, expires: -1 }], p);
+  const t = fakeTerm();
+  let had;
+  const code = await runBrowse('about:blank', {
+    ...t, pid: fakeChrome().pid, watch: true,
+    viewer: async (o) => {
+      had = (await readCookies(o.port)).find((c) => c.name === 'fromjar')?.value;
+      await applyCookies(o.port, [{ name: 'mine', value: 'm', domain: 'browse.example', path: '/', secure: true, session: true, expires: -1 }]);
+      assert.equal(o.cookieSync, undefined, 'standalone: no takeovers, so no sync in the viewer');
+      return 0;
+    },
+  });
+  assert.equal(code, 0);
+  assert.equal(had, 'j');
+  assert.ok((await readJar(p)).cookies.some((e) => e.cookie.name === 'mine'), 'synced on quit');
 });
 
 exitGuard();

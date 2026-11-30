@@ -7,6 +7,7 @@ import { loadConfig, effectiveHeadless } from '../config.js';
 import { ensureChrome, launchChrome } from '../chrome.js';
 import { runHook } from '../hook.js';
 import { profileFromStarter, standaloneProfileDir, pruneProfiles } from '../profiles.js';
+import { createCookieSync, withBudget, LAUNCH_SYNC_MS, STOP_SYNC_MS } from '../cookies.js';
 import { upsertEntry, removeEntry } from '../registry.js';
 import { listTargets } from '../cdp.js';
 import { runViewer, NO_KITTY } from '../viewer.js';
@@ -50,6 +51,7 @@ export async function runBrowse(
   // terminal queries and CDP connect are done) is passed on to the viewer once they are.
   let interrupted = null; // the signal, once one arrived
   let chrome = null;
+  let cookieSync = null;
   let launching = false;
   const onSignal = (sig) => {
     interrupted ??= sig;
@@ -91,6 +93,12 @@ export async function runBrowse(
       { agentId, pid: chrome.pid, port: chrome.port, profileDir, kind: 'standalone', startedAt: new Date().toISOString(), wrapperPid: process.pid },
       p,
     ).catch((err) => stderr.write(`termbrowse: could not record Chrome in the registry: ${err.message}\n`));
+    if (cfg.agents.shareCookies) {
+      // The shared sign-ins in at launch; what this run signs in to goes back on an interval and on quit.
+      cookieSync = createCookieSync({ port: chrome.port, p, shareLocal: cfg.agents.shareLocal, log: (m) => stderr.write(`termbrowse: ${m}\n`) });
+      await withBudget(cookieSync.start({ seed: false }), LAUNCH_SYNC_MS);
+      cookieSync.every(cfg.agents.syncIntervalMs);
+    }
     if (interrupted) return 130;
     announce(cfg, chrome, headless); // fire and forget: the viewer must not wait on a hook (runHook never rejects)
     return await viewer({
@@ -109,6 +117,7 @@ export async function runBrowse(
   } finally {
     for (const [sig, fn] of handlers) signals.off(sig, fn);
     if (chrome) {
+      await cookieSync?.stop({ timeoutMs: STOP_SYNC_MS });
       await chrome.kill();
       await removeEntry(agentId, p).catch(() => {});
     }
