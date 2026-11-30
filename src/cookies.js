@@ -7,7 +7,8 @@
 // values) catches that.
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { withLock } from './registry.js';
+import { withLock, readRegistry } from './registry.js';
+import { browserVersion, CdpSession } from './cdp.js';
 
 const SEP = '\u0000';
 const PREVIOUS_KEPT = 5;
@@ -127,3 +128,115 @@ export const clearJar = (p) =>
   }));
 
 export const jarCookies = async (p, { shareLocal = false } = {}) => shareable((await readJar(p)).cookies.map((e) => e.cookie), { shareLocal });
+
+// --- Chrome side: cookies over the browser-level CDP WebSocket ---
+
+export const PUSH_TIMEOUT_MS = 2000;
+export const LAUNCH_SYNC_MS = 3000;
+export const STOP_SYNC_MS = 2000;
+
+// Resolves when `promise` settles or after `ms`, whichever is first; never rejects.
+export function withBudget(promise, ms) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise).then(() => {}, () => {}),
+    new Promise((r) => { timer = setTimeout(r, ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function withBrowser(port, fn) {
+  const wsUrl = (await browserVersion(port))?.webSocketDebuggerUrl;
+  if (!wsUrl) throw new Error(`no browser on port ${port}`);
+  const session = await CdpSession.connect(wsUrl);
+  try {
+    return await fn(session);
+  } finally {
+    session.close();
+  }
+}
+
+export const readCookies = (port) => withBrowser(port, async (s) => (await s.send('Storage.getCookies')).cookies ?? []);
+
+const PARAM_FIELDS = ['name', 'value', 'path', 'secure', 'httpOnly', 'sameSite', 'priority', 'sourceScheme', 'sourcePort', 'partitionKey'];
+
+// A host-only cookie (domain without a leading dot) is set by url: given a domain, Chrome
+// would make it a domain cookie (.example.com), a different cookie.
+export function toCookieParam(c) {
+  const param = {};
+  for (const k of PARAM_FIELDS) if (c[k] !== undefined) param[k] = c[k];
+  if (!c.session && c.expires !== undefined) param.expires = c.expires;
+  if (String(c.domain).startsWith('.')) param.domain = c.domain;
+  else param.url = `${c.secure ? 'https' : 'http'}://${c.domain}${c.path ?? '/'}`;
+  return param;
+}
+
+// One call for all; if Chrome rejects the batch, one call per cookie, skipping the bad ones.
+export async function applyCookies(port, cookies) {
+  if (!cookies.length) return 0;
+  const params = cookies.map(toCookieParam);
+  return withBrowser(port, async (s) => {
+    try {
+      await s.send('Storage.setCookies', { cookies: params });
+      return params.length;
+    } catch {
+      let set = 0;
+      for (const c of params) {
+        try {
+          await s.send('Storage.setCookies', { cookies: [c] });
+          set++;
+        } catch {
+          // Chrome refused this one (e.g. a __Host- cookie with a path)
+        }
+      }
+      return set;
+    }
+  });
+}
+
+export const clearCookies = (port) => withBrowser(port, (s) => s.send('Storage.clearCookies'));
+
+// Into every other registered Chrome, in parallel; a dead or slow one is skipped.
+export async function pushToOthers(cookies, exceptPort, p) {
+  if (!cookies.length) return;
+  const others = (await readRegistry(p)).filter((e) => e.port !== exceptPort);
+  await Promise.all(others.map((e) => withBudget(applyCookies(e.port, cookies), PUSH_TIMEOUT_MS)));
+}
+
+// One Chrome's link to the jar. Every method logs its own error and resolves.
+export function createCookieSync({ port, p, shareLocal = false, log = () => {} }) {
+  let baseline = [];
+  let timer = null;
+  let chain = Promise.resolve();
+  const opts = { shareLocal };
+  // Serialized: a sync while another runs waits for it.
+  const run = (what, fn) => {
+    const next = chain.then(fn).catch((err) => log(`${what}: ${err.message}`));
+    chain = next;
+    return next;
+  };
+  const sync = () => run('syncing sign-ins', async () => {
+    const current = await readCookies(port);
+    const written = await mergeIntoJar(shareable(diff(baseline, current), opts), p);
+    baseline = current;
+    await pushToOthers(written, port, p);
+  });
+  return {
+    start: ({ seed }) => run('loading shared sign-ins', async () => {
+      if (seed) await seedJar(shareable(await readCookies(port), opts), p);
+      await applyCookies(port, await jarCookies(p, opts));
+      baseline = await readCookies(port);
+    }),
+    capture: () => run('reading sign-ins', async () => { baseline = await readCookies(port); }),
+    sync,
+    every(ms) {
+      clearInterval(timer);
+      timer = setInterval(sync, ms);
+      timer.unref?.();
+    },
+    stop({ timeoutMs }) {
+      clearInterval(timer);
+      timer = null;
+      return timeoutMs > 0 ? withBudget(sync(), timeoutMs) : Promise.resolve();
+    },
+  };
+}
