@@ -16,7 +16,8 @@ import { paths, controlPath } from './paths.js';
 import { loadConfig, effectiveHeadless } from './config.js';
 import { freePort, launchChrome } from './chrome.js';
 import { runHook } from './hook.js';
-import { agentProfile, pruneProfiles } from './profiles.js';
+import { agentProfile, pruneProfiles, isSeeded, markSeeded } from './profiles.js';
+import { createCookieSync, withBudget, LAUNCH_SYNC_MS, STOP_SYNC_MS } from './cookies.js';
 import { findEntry, upsertEntry, removeEntry } from './registry.js';
 import { listTargets } from './cdp.js';
 import { agentId } from './agent-id.js';
@@ -151,6 +152,7 @@ export async function runMcp(
   const existing = await findEntry(id, p);
   const port = existing?.port ?? (await freePort());
   let chrome = null; // the Chrome this wrapper launched, while it is alive
+  let cookieSync = null; // its link to the shared sign-ins, while it is alive
   const headless = effectiveHeadless(cfg, env);
   // Same condition as the background launch (see launchPlan in chrome.js).
   const backgroundTabs = cfg.chrome.background && !headless && process.platform === 'darwin';
@@ -227,13 +229,29 @@ export async function runMcp(
     });
     chrome = c;
     c.child.once('exit', () => {
-      if (chrome === c) chrome = null; // the next tools/call relaunches
+      if (chrome !== c) return;
+      chrome = null; // the next tools/call relaunches
+      cookieSync?.stop({ timeoutMs: 0 });
+      cookieSync = null;
     });
     await upsertEntry(
       { agentId: id, pid: c.pid, port, profileDir, kind: 'agent', startedAt: new Date().toISOString(), wrapperPid: process.pid },
       p,
     ).catch((err) => log(`could not record Chrome in the registry: ${err.message}`));
     announce(c); // fire and forget: a slow hook must not hold up the tool call (runHook never rejects)
+    if (cfg.agents.shareCookies) await shareSignIns(c, profileDir);
+  }
+
+  // Shared sign-ins: the jar into this Chrome before the first call goes through (within the
+  // launch budget), a profile from before sharing adds its own once, then a sync every interval.
+  async function shareSignIns(c, profileDir) {
+    const sync = createCookieSync({ port: c.port, p, shareLocal: cfg.agents.shareLocal, log });
+    cookieSync = sync;
+    let started = false;
+    const seed = !(await isSeeded(profileDir));
+    await withBudget(sync.start({ seed }).then(() => { started = true; }), LAUNCH_SYNC_MS);
+    if (seed && started) await markSeeded(profileDir).catch((err) => log(`could not mark the profile seeded: ${err.message}`));
+    if (cookieSync === sync) sync.every(cfg.agents.syncIntervalMs);
   }
 
   const child = spawn(process.execPath, [bin, '--browserUrl', `http://127.0.0.1:${port}`, ...extraArgs], {
@@ -461,6 +479,7 @@ export async function runMcp(
 
   if (chrome) {
     const c = chrome;
+    await cookieSync?.stop({ timeoutMs: STOP_SYNC_MS }); // this Chrome's latest sign-ins into the jar first
     const e = await findEntry(id, p).catch(() => null);
     await c.kill();
     if (!e || e.pid === c.pid) await removeEntry(id, p).catch((err) => log(`could not update the registry: ${err.message}`));

@@ -6,8 +6,9 @@ import { join } from 'node:path';
 import { paths } from '../src/paths.js';
 import {
   cookieKey, isLocalHost, isExpired, shareable, diff, valueHash,
-  readJar, mergeIntoJar, seedJar, clearJar, jarCookies,
+  readJar, mergeIntoJar, seedJar, clearJar, jarCookies, withBudget, createCookieSync, LAUNCH_SYNC_MS,
 } from '../src/cookies.js';
+import { startFakeCdp } from './helpers/fake-cdp.js';
 
 const tmp = await mkdtemp(join(tmpdir(), 'tb-cookies-'));
 after(() => rm(tmp, { recursive: true, force: true }));
@@ -146,4 +147,27 @@ test('jarCookies: drops expired and local-host cookies unless shareLocal', async
   await mergeIntoJar([ck({ domain: 'localhost' }), ck({ name: 'good' })], p);
   assert.deepEqual((await jarCookies(p, { shareLocal: false })).map((c) => c.name), ['good']);
   assert.equal((await jarCookies(p, { shareLocal: true })).length, 2);
+});
+
+test('withBudget: resolves when the promise does, or after the budget; never rejects', async () => {
+  const t0 = Date.now();
+  await withBudget(new Promise(() => {}), 100);
+  assert.ok(Date.now() - t0 >= 90 && Date.now() - t0 < 1000);
+  await withBudget(Promise.reject(new Error('x')), 5000);
+  const t1 = Date.now();
+  await withBudget(Promise.resolve(), 5000);
+  assert.ok(Date.now() - t1 < 100);
+});
+
+test('a wedged Chrome does not hold up a launch past the launch budget', { timeout: 15_000 }, async () => {
+  const fake = await startFakeCdp({ handlers: { 'Storage.getCookies': () => new Promise(() => {}) } });
+  try {
+    const p = await freshPaths();
+    const sync = createCookieSync({ port: fake.port, p });
+    const t0 = Date.now();
+    await withBudget(sync.start({ seed: true }), LAUNCH_SYNC_MS);
+    assert.ok(Date.now() - t0 < LAUNCH_SYNC_MS + 500, `took ${Date.now() - t0} ms`);
+  } finally {
+    await fake.close();
+  }
 });

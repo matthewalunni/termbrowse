@@ -68,7 +68,12 @@ export async function loadConfig(env = process.env, { warn = warnOnce } = {}) {
       windowSize: parseSize(chrome.window_size ?? '1280x800', file),
       extraArgs: chrome.extra_args ?? [],
     },
-    agents: { pruneDays: agents.prune_days ?? 7 },
+    agents: {
+      pruneDays: agents.prune_days ?? 7,
+      shareCookies: parseBool(agents.share_cookies ?? true, 'share_cookies', file),
+      syncIntervalMs: inFile(file, 'sync_interval', parseDuration, agents.sync_interval ?? '5m'),
+      shareLocal: parseBool(agents.share_local ?? false, 'share_local', file),
+    },
     hooks: { onLaunch: hooks.on_launch ?? '' },
     view: {
       fillPane: parseBool(view.fill_pane ?? true, 'fill_pane', file),
