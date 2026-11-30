@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { Browser, getInstalledBrowsers } from '@puppeteer/browsers';
 import { paths } from '../paths.js';
 import { loadConfig } from '../config.js';
+import { readJar } from '../cookies.js';
 import { findChrome } from '../chrome.js';
 import { kittyTerminalName, detectKitty } from '../tty.js';
 import { UsageError, parse } from './usage.js';
@@ -111,6 +112,15 @@ export async function checkOnPath(env) {
   return ['warn', 'not found: the Claude Code plugin falls back to `npx -y termbrowse` (needs Node); to put it on PATH, npm i -g termbrowse or brew install matthewalunni/tap/termbrowse'];
 }
 
+// The shared sign-ins: on or off, and how much the jar holds.
+export async function checkSharedSignIns(cfg, p) {
+  if (!cfg.agents.shareCookies) return ['ok', 'off'];
+  const { cookies } = await readJar(p);
+  if (!cookies.length) return ['ok', 'on, nothing shared yet'];
+  const sites = new Set(cookies.map((e) => String(e.cookie.domain).replace(/^\./, '').toLowerCase()));
+  return ['ok', `on, ${cookies.length} cookie${cookies.length === 1 ? '' : 's'} for ${sites.size} site${sites.size === 1 ? '' : 's'}`];
+}
+
 export async function runDoctor(
   args,
   { stdin = process.stdin, stdout = process.stdout, env = process.env, platform = process.platform } = {},
@@ -131,6 +141,7 @@ export async function runDoctor(
   try {
     cfg = await loadConfig(env);
     add('Config', ['ok', env.TERMBROWSE_CONFIG || p.config]);
+    add('Shared sign-ins', await checkSharedSignIns(cfg, p));
   } catch (err) {
     add('Config', ['fail', err.message]);
   }

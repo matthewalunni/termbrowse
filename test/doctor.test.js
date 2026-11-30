@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { aptPackages, aptHint, checkOnPath } from '../src/commands/doctor.js';
+import { aptPackages, aptHint, checkOnPath, checkSharedSignIns } from '../src/commands/doctor.js';
+import { paths } from '../src/paths.js';
+import { mergeIntoJar } from '../src/cookies.js';
 
 test('aptPackages maps missing .so names to Debian packages, once each, and keeps unknown names', () => {
   const got = aptPackages([
@@ -41,4 +43,18 @@ test('checkOnPath finds an executable termbrowse on PATH and warns when there is
   } finally {
     await Promise.all([empty, notExec, good].map((d) => rm(d, { recursive: true, force: true })));
   }
+});
+
+test('checkSharedSignIns: on with counts, on and empty, or off', async () => {
+  const { mkdtemp, mkdir } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const p = paths({ HOME: await mkdtemp(join(tmpdir(), 'tb-doc-')) });
+  await mkdir(p.state, { recursive: true });
+  const on = { agents: { shareCookies: true } };
+  assert.deepEqual(await checkSharedSignIns(on, p), ['ok', 'on, nothing shared yet']);
+  const c = (name, domain) => ({ name, value: '1', domain, path: '/', session: true, expires: -1 });
+  await mergeIntoJar([c('a', '.example.com'), c('b', 'example.com'), c('c', 'other.org')], p);
+  assert.deepEqual(await checkSharedSignIns(on, p), ['ok', 'on, 3 cookies for 2 sites']);
+  assert.deepEqual(await checkSharedSignIns({ agents: { shareCookies: false } }, p), ['ok', 'off']);
 });
