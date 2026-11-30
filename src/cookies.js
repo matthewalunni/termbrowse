@@ -134,6 +134,7 @@ export const jarCookies = async (p, { shareLocal = false } = {}) => shareable((a
 export const PUSH_TIMEOUT_MS = 2000;
 export const LAUNCH_SYNC_MS = 3000;
 export const STOP_SYNC_MS = 2000;
+export const CDP_TIMEOUT_MS = 5000; // one browser call, connect included; a wedged Chrome is given up on
 
 // Resolves when `promise` settles or after `ms`, whichever is first; never rejects.
 export function withBudget(promise, ms) {
@@ -144,14 +145,35 @@ export function withBudget(promise, ms) {
   ]).finally(() => clearTimeout(timer));
 }
 
+// Hard timeout: an open socket to a Chrome that never answers would otherwise outlive every
+// budget, stall this sync's chain and keep the process from exiting.
 async function withBrowser(port, fn) {
-  const wsUrl = (await browserVersion(port))?.webSocketDebuggerUrl;
-  if (!wsUrl) throw new Error(`no browser on port ${port}`);
-  const session = await CdpSession.connect(wsUrl);
+  let session = null;
+  let timedOut = false;
+  let timer;
+  const work = (async () => {
+    const wsUrl = (await browserVersion(port))?.webSocketDebuggerUrl;
+    if (!wsUrl) throw new Error(`no browser on port ${port}`);
+    const s = await CdpSession.connect(wsUrl);
+    if (timedOut) {
+      s.close();
+      throw new Error('timed out');
+    }
+    session = s;
+    return fn(s);
+  })();
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      reject(new Error(`Chrome on port ${port} timed out`));
+    }, CDP_TIMEOUT_MS);
+  });
+  work.catch(() => {});
   try {
-    return await fn(session);
+    return await Promise.race([work, timeout]);
   } finally {
-    session.close();
+    clearTimeout(timer);
+    session?.close();
   }
 }
 
@@ -203,8 +225,12 @@ export async function pushToOthers(cookies, exceptPort, p) {
 }
 
 // One Chrome's link to the jar. Every method logs its own error and resolves.
+//
+// baseline: what this browser held when termbrowse last looked, or null when it doesn't know
+// (a failed start or capture). With null, a sync starts over instead of diffing: diffing
+// against nothing would send the profile's whole cookie list, old values included, to the jar.
 export function createCookieSync({ port, p, shareLocal = false, log = () => {} }) {
-  let baseline = [];
+  let baseline = null;
   let timer = null;
   let chain = Promise.resolve();
   const opts = { shareLocal };
@@ -214,19 +240,39 @@ export function createCookieSync({ port, p, shareLocal = false, log = () => {} }
     chain = next;
     return next;
   };
+  // The jar into the browser. The baseline is what the browser held before, so its own cookies
+  // still show in the next diff. Past the deadline (the first tool call already went ahead) only
+  // keys the browser lacks are added, so the agent's own new cookies aren't overwritten.
+  const begin = async ({ seed = false, deadline = Infinity } = {}) => {
+    baseline = null;
+    const before = await readCookies(port);
+    if (seed) await seedJar(shareable(before, opts), p);
+    let jar = await jarCookies(p, opts);
+    if (Date.now() > deadline) {
+      const had = new Set(before.map(cookieKey));
+      jar = jar.filter((c) => !had.has(cookieKey(c)));
+    }
+    await applyCookies(port, jar);
+    baseline = before;
+    return true;
+  };
   const sync = () => run('syncing sign-ins', async () => {
+    if (baseline === null) return begin();
     const current = await readCookies(port);
     const written = await mergeIntoJar(shareable(diff(baseline, current), opts), p);
     baseline = current;
     await pushToOthers(written, port, p);
   });
   return {
-    start: ({ seed }) => run('loading shared sign-ins', async () => {
-      if (seed) await seedJar(shareable(await readCookies(port), opts), p);
-      await applyCookies(port, await jarCookies(p, opts));
+    // Resolves true once it finished (however late), false if it failed.
+    start: ({ seed, budgetMs = Infinity }) => {
+      const deadline = Date.now() + budgetMs;
+      return run('loading shared sign-ins', () => begin({ seed, deadline })).then((ok) => ok === true);
+    },
+    capture: () => run('reading sign-ins', async () => {
+      baseline = null;
       baseline = await readCookies(port);
     }),
-    capture: () => run('reading sign-ins', async () => { baseline = await readCookies(port); }),
     sync,
     every(ms) {
       clearInterval(timer);

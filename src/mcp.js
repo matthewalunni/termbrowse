@@ -247,10 +247,12 @@ export async function runMcp(
   async function shareSignIns(c, profileDir) {
     const sync = createCookieSync({ port: c.port, p, shareLocal: cfg.agents.shareLocal, log });
     cookieSync = sync;
-    let started = false;
     const seed = !(await isSeeded(profileDir));
-    await withBudget(sync.start({ seed }).then(() => { started = true; }), LAUNCH_SYNC_MS);
-    if (seed && started) await markSeeded(profileDir).catch((err) => log(`could not mark the profile seeded: ${err.message}`));
+    // Marked once the seed is done, even if that is after the budget.
+    const starting = sync.start({ seed, budgetMs: LAUNCH_SYNC_MS }).then(async (ok) => {
+      if (ok && seed) await markSeeded(profileDir).catch((err) => log(`could not mark the profile seeded: ${err.message}`));
+    });
+    await withBudget(starting, LAUNCH_SYNC_MS);
     if (cookieSync === sync) sync.every(cfg.agents.syncIntervalMs);
   }
 

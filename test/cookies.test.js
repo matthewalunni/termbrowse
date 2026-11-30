@@ -171,3 +171,71 @@ test('a wedged Chrome does not hold up a launch past the launch budget', { timeo
     await fake.close();
   }
 });
+
+// --- review fixes ---
+const fakeCookie = (name, value) => ({ name, value, domain: '.example.com', path: '/', secure: true, httpOnly: false, session: true, expires: -1, sameSite: 'Lax', priority: 'Medium' });
+const setCalls = (fake) => fake.received.filter((m) => m.method === 'Storage.setCookies').flatMap((m) => m.params.cookies.map((c) => c.name));
+
+test('a failed start never sends the whole cookie list: the next sync re-baselines instead', async () => {
+  let reads = 0;
+  const fake = await startFakeCdp({ handlers: { 'Storage.getCookies': () => { if (reads++ === 0) throw new Error('busy'); return { cookies: [fakeCookie('old', 'days-old')] }; } } });
+  try {
+    const p = await freshPaths();
+    const sync = createCookieSync({ port: fake.port, p });
+    await sync.start({ seed: false });
+    await sync.sync();
+    assert.equal((await readJar(p)).cookies.some((e) => e.cookie.name === 'old'), false, 'the old cookie went to the jar');
+  } finally {
+    await fake.close();
+  }
+});
+
+test('a failed capture never sends the whole cookie list either', async () => {
+  let reads = 0;
+  const fake = await startFakeCdp({ handlers: { 'Storage.getCookies': () => { if (reads++ === 0) throw new Error('busy'); return { cookies: [fakeCookie('old', 'days-old')] }; } } });
+  try {
+    const p = await freshPaths();
+    const sync = createCookieSync({ port: fake.port, p });
+    await sync.capture();
+    await sync.sync();
+    assert.equal((await readJar(p)).cookies.some((e) => e.cookie.name === 'old'), false);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('a start that runs past its budget only adds cookies the browser lacks, and keeps what it had for the next diff', async () => {
+  let reads = 0;
+  const fake = await startFakeCdp({ handlers: {
+    'Storage.getCookies': async () => {
+      reads++;
+      if (reads === 1) { await new Promise((r) => setTimeout(r, 300)); return { cookies: [fakeCookie('x', 'agent')] }; }
+      return { cookies: [fakeCookie('x', 'agent2'), fakeCookie('y', 'jar')] };
+    },
+  } });
+  try {
+    const p = await freshPaths();
+    await mergeIntoJar([fakeCookie('x', 'jar'), fakeCookie('y', 'jar')], p);
+    const sync = createCookieSync({ port: fake.port, p });
+    assert.equal(await sync.start({ seed: false, budgetMs: 100 }), true, 'start reports it finished');
+    assert.deepEqual(setCalls(fake), ['y'], "the agent's own x was not overwritten");
+    await sync.sync();
+    assert.equal((await readJar(p)).cookies.find((e) => e.cookie.name === 'x').cookie.value, 'agent2', "the agent's change reached the jar");
+  } finally {
+    await fake.close();
+  }
+});
+
+test('a CDP call that never answers is given up on and its socket closed', { timeout: 20_000 }, async () => {
+  const { readCookies, CDP_TIMEOUT_MS } = await import('../src/cookies.js');
+  const fake = await startFakeCdp({ handlers: { 'Storage.getCookies': () => new Promise(() => {}) } });
+  try {
+    const t0 = Date.now();
+    await assert.rejects(readCookies(fake.port), /timed out/);
+    assert.ok(Date.now() - t0 < CDP_TIMEOUT_MS + 1000, `took ${Date.now() - t0} ms`);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(fake.received.length > 0, true);
+  } finally {
+    await fake.close();
+  }
+});

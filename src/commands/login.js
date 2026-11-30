@@ -18,6 +18,9 @@ const CLOSE_GRACE_MS = 10_000;
 // before quitting is lost unless Chrome keeps running past the next write (checked by hand:
 // a cookie set 3 s before Browser.close or SIGTERM never reached the Cookies file; after 35 s it had).
 const SAVE_DELAY_MS = 35_000;
+// While login runs, its sign-ins reach the jar this often: quitting Chrome itself (Cmd-Q, or
+// closing the last window on Linux) ends login with no chance to read them afterwards.
+export const LOGIN_SYNC_MS = 3000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -107,9 +110,11 @@ export async function runLogin(
   if (share) {
     cookieSync = createCookieSync({ port: chrome.port, p, shareLocal: cfg.agents.shareLocal, log: (m) => stderr.write(`termbrowse: ${m}\n`) });
     const seed = !(await isSeeded(p.starter));
-    let started = false;
-    await withBudget(cookieSync.start({ seed }).then(() => { started = true; }), LAUNCH_SYNC_MS);
-    if (seed && started) await markSeeded(p.starter).catch(() => {});
+    const starting = cookieSync.start({ seed, budgetMs: LAUNCH_SYNC_MS }).then(async (ok) => {
+      if (ok && seed) await markSeeded(p.starter).catch(() => {});
+    });
+    await withBudget(starting, LAUNCH_SYNC_MS);
+    cookieSync.every(LOGIN_SYNC_MS);
   }
   const exited = new Promise((resolve) => {
     if (chrome.child.exitCode !== null || chrome.child.signalCode !== null) resolve();
@@ -193,6 +198,7 @@ export async function runLogin(
     if (!wasFlowing) stdin.pause();
     signals.off('SIGINT', onInt);
     for (const sig of ['SIGTERM', 'SIGHUP']) signals.off(sig, onQuit);
+    cookieSync?.stop({ timeoutMs: 0 });
     await chrome.kill();
   }
   if (code === 0) {

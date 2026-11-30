@@ -11,8 +11,9 @@ import { normalizeUrl, runBrowse } from '../src/commands/browse.js';
 import { resolveTarget } from '../src/pageops.js';
 import { kindOfPort, runView } from '../src/commands/view.js';
 import { mergeIntoJar, readJar, readCookies, applyCookies } from '../src/cookies.js';
+import { LOGIN_SYNC_MS } from '../src/commands/login.js';
 import { runLogin } from '../src/commands/login.js';
-import { browserVersion, listTargets } from '../src/cdp.js';
+import { browserVersion, listTargets, CdpSession } from '../src/cdp.js';
 import { freePort, launchChrome } from '../src/chrome.js';
 import { kittyQuery } from '../src/kitty.js';
 import { paths } from '../src/paths.js';
@@ -803,6 +804,22 @@ test('login --reset with share_cookies = false only removes the starter, as befo
   assert.ok(await stat(join(stopped, 'Default', 'Network', 'Cookies')), 'stopped profile untouched');
   l.stdin.write('\n');
   assert.equal(await l.result, 0);
+});
+
+
+test('login: quitting Chrome itself (Cmd-Q) still leaves the sign-ins in the jar', { skip, timeout: 120_000 }, async (tc) => {
+  const loginEnv = { ...env, XDG_STATE_HOME: join(tmp, 'login-quit-state') };
+  const lp = paths(loginEnv);
+  await mkdir(lp.state, { recursive: true });
+  const l = await loginRun(tc, [], loginEnv);
+  assert.ok(await until(() => l.out().includes('press Enter'), 30_000));
+  await applyCookies(l.port, [ck('quit', 'yes', 'quit.example')]);
+  await sleep(LOGIN_SYNC_MS + 1000);
+  const s = await CdpSession.connect((await browserVersion(l.port)).webSocketDebuggerUrl);
+  await s.send('Browser.close').catch(() => {});
+  s.close();
+  assert.equal(await l.result, 0);
+  assert.ok((await readJar(lp)).cookies.some((e) => e.cookie.name === 'quit'), 'synced while login ran');
 });
 
 exitGuard();
