@@ -157,8 +157,8 @@ Every termbrowse Chrome shares one cookie jar, `~/.local/state/termbrowse/cookie
 - When an agent's Chrome starts, it gets the jar's cookies before the agent's first tool call runs.
 - When you hand an agent's browser back after taking over (often right after you signed in for it), the cookies that changed go into the jar and into every other running termbrowse Chrome at once.
 - Cookies a browser gets on its own (an agent finishing a login, a site renewing a session) reach the jar every `sync_interval` (5 minutes) and when that Chrome closes. `termbrowse login` and `termbrowse <url>` read and write the same jar.
-- The first time an existing profile runs with sharing, its own sign-ins are added to the jar. Where the jar already has the same cookie, the jar's copy wins.
-- When two browsers change the same cookie, the later change wins. A browser that reports a value the jar has already replaced is ignored, so an out-of-date browser can't bring back an old sign-in.
+- Each time an agent's Chrome starts, cookies only its profile has are added to the jar and passed to the other agents. Where the jar already has the same cookie, the jar's copy wins.
+- When two browsers change the same cookie, the later change wins. A browser that missed an update and reports a value the jar has already replaced is ignored, so an out-of-date browser can't bring back an old sign-in.
 
 Limits:
 

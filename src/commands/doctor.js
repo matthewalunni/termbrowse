@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { Browser, getInstalledBrowsers } from '@puppeteer/browsers';
 import { paths } from '../paths.js';
 import { loadConfig } from '../config.js';
-import { readJar } from '../cookies.js';
+import { readJar, isExpired } from '../cookies.js';
 import { findChrome } from '../chrome.js';
 import { kittyTerminalName, detectKitty } from '../tty.js';
 import { UsageError, parse } from './usage.js';
@@ -115,7 +115,12 @@ export async function checkOnPath(env) {
 // The shared sign-ins: on or off, and how much the jar holds.
 export async function checkSharedSignIns(cfg, p) {
   if (!cfg.agents.shareCookies) return ['ok', 'off'];
-  const { cookies } = await readJar(p);
+  let cookies;
+  try {
+    cookies = (await readJar(p)).cookies.filter((e) => !isExpired(e.cookie));
+  } catch (err) {
+    return ['warn', `on, but could not read ${p.cookies}: ${err.message}`];
+  }
   if (!cookies.length) return ['ok', 'on, nothing shared yet'];
   const sites = new Set(cookies.map((e) => String(e.cookie.domain).replace(/^\./, '').toLowerCase()));
   return ['ok', `on, ${cookies.length} cookie${cookies.length === 1 ? '' : 's'} for ${sites.size} site${sites.size === 1 ? '' : 's'}`];

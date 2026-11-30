@@ -87,7 +87,10 @@ const modify = (p, nowMs, change) =>
     return written;
   });
 
-export const mergeIntoJar = (changed, p, nowMs = Date.now()) =>
+// seen: what the reporting browser held before each change (key -> value), from its baseline.
+// A value the jar has already replaced is stale, unless that browser had the jar's current value:
+// then it really changed back (a toggle, a site reusing a token) and is kept.
+export const mergeIntoJar = (changed, p, nowMs = Date.now(), seen = null) =>
   modify(p, nowMs, (byKey) => {
     const written = [];
     for (const c of changed) {
@@ -100,7 +103,8 @@ export const mergeIntoJar = (changed, p, nowMs = Date.now()) =>
         byKey.set(key, { ...e, cookie: c, updatedAt: nowMs });
       } else {
         const previous = Array.isArray(e.previous) ? e.previous : [];
-        if (previous.includes(valueHash(c.value))) continue; // stale: a browser that missed a push
+        const inSync = seen?.get(key) === e.cookie.value;
+        if (!inSync && previous.includes(valueHash(c.value))) continue; // stale: a browser that missed a push
         byKey.set(key, { key, cookie: c, updatedAt: nowMs, previous: [...previous, valueHash(e.cookie.value)].slice(-PREVIOUS_KEPT) });
       }
       written.push(c);
@@ -108,9 +112,9 @@ export const mergeIntoJar = (changed, p, nowMs = Date.now()) =>
     return written;
   });
 
-// Adds only keys the jar doesn't have (a profile's own sign-ins from before sharing).
-export const seedJar = async (cookies, p, nowMs = Date.now()) =>
-  (await modify(p, nowMs, (byKey) => {
+// Adds only keys the jar doesn't have (a profile's own sign-ins); returns the cookies it added.
+export const seedJar = (cookies, p, nowMs = Date.now()) =>
+  modify(p, nowMs, (byKey) => {
     const added = [];
     for (const c of cookies) {
       const key = cookieKey(c);
@@ -119,7 +123,7 @@ export const seedJar = async (cookies, p, nowMs = Date.now()) =>
       added.push(c);
     }
     return added;
-  })).length;
+  });
 
 export const clearJar = (p) =>
   withLock(p, () => fs.unlink(p.cookies).then(() => true, (e) => {
@@ -240,34 +244,40 @@ export function createCookieSync({ port, p, shareLocal = false, log = () => {} }
     chain = next;
     return next;
   };
-  // The jar into the browser. The baseline is what the browser held before, so its own cookies
-  // still show in the next diff. Past the deadline (the first tool call already went ahead) only
-  // keys the browser lacks are added, so the agent's own new cookies aren't overwritten.
-  const begin = async ({ seed = false, deadline = Infinity } = {}) => {
+  // Joins the browser to the jar: cookies only it has go into the jar (and to the others), then
+  // the jar goes into it. `overwrite`: the jar's value also replaces a different one the browser
+  // holds (a fresh launch, where the jar wins). Without it (starting over after a failure, or a
+  // launch past its deadline, when the agent may already have signed in) only cookies the browser
+  // lacks are added, checked against a fresh read. The baseline is the browser before the jar
+  // went in, so its own later changes still show in the next diff.
+  const begin = async ({ overwrite, deadline = Infinity }) => {
     baseline = null;
-    const before = await readCookies(port);
-    if (seed) await seedJar(shareable(before, opts), p);
+    let before = await readCookies(port);
+    const added = await seedJar(shareable(before, opts), p);
     let jar = await jarCookies(p, opts);
-    if (Date.now() > deadline) {
+    if (!overwrite || Date.now() > deadline) {
+      if (overwrite) before = await readCookies(port); // late: the first call may have set some since
       const had = new Set(before.map(cookieKey));
       jar = jar.filter((c) => !had.has(cookieKey(c)));
     }
     await applyCookies(port, jar);
     baseline = before;
+    await pushToOthers(added, port, p);
     return true;
   };
   const sync = () => run('syncing sign-ins', async () => {
-    if (baseline === null) return begin();
+    if (baseline === null) return begin({ overwrite: false });
     const current = await readCookies(port);
-    const written = await mergeIntoJar(shareable(diff(baseline, current), opts), p);
+    const seen = new Map(baseline.map((c) => [cookieKey(c), c.value]));
+    const written = await mergeIntoJar(shareable(diff(baseline, current), opts), p, Date.now(), seen);
     baseline = current;
     await pushToOthers(written, port, p);
   });
   return {
     // Resolves true once it finished (however late), false if it failed.
-    start: ({ seed, budgetMs = Infinity }) => {
+    start: ({ budgetMs = Infinity } = {}) => {
       const deadline = Date.now() + budgetMs;
-      return run('loading shared sign-ins', () => begin({ seed, deadline })).then((ok) => ok === true);
+      return run('loading shared sign-ins', () => begin({ overwrite: true, deadline })).then((ok) => ok === true);
     },
     capture: () => run('reading sign-ins', async () => {
       baseline = null;

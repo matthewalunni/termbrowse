@@ -68,7 +68,7 @@ test('setup: two Chromes', { skip, timeout: 300_000 }, async () => {
 test('sync: a cookie set in A reaches the jar and B', { skip, timeout: 60_000 }, async () => {
   await fresh();
   const sync = createCookieSync({ port: A.port, p });
-  await sync.start({ seed: false });
+  await sync.start({});
   await setRaw(A.port, [{ name: 'sid', value: '1', url: 'https://example.com/', expires: Date.now() / 1000 + 3600 }]);
   await sync.sync();
   assert.ok((await readJar(p)).cookies.some((e) => e.cookie.name === 'sid' && e.cookie.value === '1'));
@@ -145,26 +145,29 @@ test('localhost cookies are not shared by default', { skip, timeout: 60_000 }, a
   assert.equal((await named(B.port, 'dev'))?.value, '2');
 });
 
-test('start({ seed: true }) adds the browser\'s own cookies to the jar; seed: false does not', { skip, timeout: 60_000 }, async () => {
+test("start adds the browser's own new cookies to the jar and pushes them; the jar wins a conflict", { skip, timeout: 60_000 }, async () => {
   await fresh();
-  await setRaw(A.port, [{ name: 'own', value: '1', url: 'https://seed.example/' }]);
-  await createCookieSync({ port: A.port, p }).start({ seed: false });
-  assert.equal((await readJar(p)).cookies.some((e) => e.cookie.name === 'own'), false);
-  await createCookieSync({ port: A.port, p }).start({ seed: true });
-  assert.equal((await readJar(p)).cookies.some((e) => e.cookie.name === 'own'), true);
+  await mergeIntoJar([{ name: 'both', value: 'jar', domain: 'seed.example', path: '/', secure: true, httpOnly: false, session: true, expires: -1 }], p);
+  await setRaw(A.port, [{ name: 'own', value: '1', url: 'https://seed.example/' }, { name: 'both', value: 'browser', url: 'https://seed.example/' }]);
+  await createCookieSync({ port: A.port, p }).start({});
+  const jar = Object.fromEntries((await readJar(p)).cookies.map((e) => [e.cookie.name, e.cookie.value]));
+  assert.equal(jar.own, '1');
+  assert.equal(jar.both, 'jar');
+  assert.equal((await named(A.port, 'both'))?.value, 'jar');
+  assert.equal((await named(B.port, 'own'))?.value, '1', 'pushed to the others');
 });
 
 test('start applies the jar to the browser', { skip, timeout: 60_000 }, async () => {
   await fresh();
   await mergeIntoJar([{ name: 'fromjar', value: 'j', domain: 'jar.example', path: '/', secure: true, httpOnly: false, session: true, expires: -1 }], p);
-  await createCookieSync({ port: B.port, p }).start({ seed: false });
+  await createCookieSync({ port: B.port, p }).start({});
   assert.equal((await named(B.port, 'fromjar'))?.value, 'j');
 });
 
 test('errors are logged once and the call resolves', { skip, timeout: 30_000 }, async () => {
   const logs = [];
   const sync = createCookieSync({ port: await freePort(), p, log: (m) => logs.push(m) });
-  await sync.start({ seed: true });
+  await sync.start({});
   await sync.sync();
   assert.equal(logs.length, 2);
 });

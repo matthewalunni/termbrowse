@@ -12,7 +12,6 @@ import { listTargets } from '../src/cdp.js';
 import { takeControl, releaseControl, readControl, controlPath } from '../src/control.js';
 import { takeoverNote, appendNote } from '../src/mcp.js';
 import { mergeIntoJar, readJar, readCookies, applyCookies } from '../src/cookies.js';
-import { isSeeded } from '../src/profiles.js';
 import { exitGuard } from './helpers/exit-guard.js';
 
 const skip = process.env.TERMBROWSE_SKIP_CHROME === '1' ? 'TERMBROWSE_SKIP_CHROME=1' : false;
@@ -705,7 +704,7 @@ cookieTest("closing stdin syncs the agent's new cookies into the jar", async () 
   assert.ok((await readJar(p)).cookies.some((x) => x.cookie.name === 'made' && x.cookie.value === 'here'));
 });
 
-cookieTest('an existing profile seeds the jar once', async () => {
+cookieTest("an existing profile's own sign-ins reach the jar when its Chrome starts", async () => {
   const off = await confWith('off-seed', '[agents]\nshare_cookies = false\n');
   const w1 = new Wrapper('test-seed', { TERMBROWSE_CONFIG: off });
   await w1.init();
@@ -713,8 +712,6 @@ cookieTest('an existing profile seeds the jar once', async () => {
   const e1 = await findEntry('test-seed', p);
   // Persistent (an expiry): session cookies never reach the disk, so they can't outlive Chrome.
   await applyCookies(e1.port, [{ ...jarCookie('legacy', 'old', 'legacy.example'), session: false, expires: Math.floor(Date.now() / 1000) + 86400 }]);
-  // The profile was created by this run (and marked); make it look like one from before sharing.
-  await rm(join(e1.profileDir, '.termbrowse-cookies-seeded'));
   await sleep(35_000); // Chrome writes cookies to disk on a ~30 s timer
   w1.child.stdin.end();
   await w1.exit;
@@ -722,8 +719,7 @@ cookieTest('an existing profile seeds the jar once', async () => {
   const w2 = new Wrapper('test-seed');
   await w2.init();
   await w2.call('list_pages');
-  assert.ok((await readJar(p)).cookies.some((x) => x.cookie.name === 'legacy'), 'seeded from the old profile');
-  assert.equal(await isSeeded(e1.profileDir), true);
+  assert.ok((await readJar(p)).cookies.some((x) => x.cookie.name === 'legacy'), 'added from the profile');
   w2.child.stdin.end();
   await w2.exit;
 });

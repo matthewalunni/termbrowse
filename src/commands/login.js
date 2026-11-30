@@ -9,7 +9,6 @@ import { listTargets, browserVersion, CdpSession } from '../cdp.js';
 import { resolveTarget } from '../pageops.js';
 import { UsageError, parse } from './usage.js';
 import { readRegistry } from '../registry.js';
-import { isSeeded, markSeeded } from '../profiles.js';
 import { createCookieSync, clearJar, clearCookies, withBudget, LAUNCH_SYNC_MS, STOP_SYNC_MS, PUSH_TIMEOUT_MS } from '../cookies.js';
 
 const POLL_MS = 500;
@@ -25,27 +24,31 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-// --reset with shared sign-ins: sign out everywhere. The jar and the starter go; every running
-// termbrowse Chrome has its cookies cleared over CDP; a stopped profile loses its cookie files
-// and is marked seeded, so it can't put its old cookies back into the jar.
+// --reset with shared sign-ins: sign out everywhere. The starter and the jar go; every running
+// termbrowse Chrome has its cookies cleared over CDP, before the jar is deleted and again after,
+// so a sync already in flight can't put them back; a stopped profile loses its cookie files.
 export async function resetEverywhere(p, { stdout, stderr }) {
   await rm(p.starter, { recursive: true, force: true });
-  await clearJar(p);
   const running = await readRegistry(p);
-  let cleared = 0;
-  await Promise.all(running.map(async (e) => {
+  const clearAll = () => Promise.all(running.map(async (e) => {
     let ok = false;
     await withBudget(clearCookies(e.port).then(() => { ok = true; }), PUSH_TIMEOUT_MS);
-    if (ok) cleared++;
-    else stderr.write(`termbrowse: could not clear cookies in ${e.agentId} (port ${e.port})\n`);
+    return ok ? e : null;
   }));
+  await clearAll();
+  await clearJar(p);
+  const results = await clearAll();
+  let cleared = 0;
+  results.forEach((ok, i) => {
+    if (ok) cleared++;
+    else stderr.write(`termbrowse: could not clear cookies in ${running[i].agentId} (port ${running[i].port}); it may still be signed in\n`);
+  });
   const live = new Set(running.map((e) => e.profileDir));
   let stopped = 0;
   for (const name of await readdir(p.profiles).catch(() => [])) {
     const dir = join(p.profiles, name);
     if (live.has(dir)) continue;
     for (const f of ['Cookies', 'Cookies-journal']) await rm(join(dir, 'Default', 'Network', f), { force: true });
-    await markSeeded(dir).catch(() => {});
     stopped++;
   }
   stdout.write(`signed out everywhere: removed the shared sign-ins, the starter profile, cookies in ${plural(cleared, 'running browser')} and ${plural(stopped, 'stopped profile')}\n`);
@@ -109,11 +112,7 @@ export async function runLogin(
   let cookieSync = null;
   if (share) {
     cookieSync = createCookieSync({ port: chrome.port, p, shareLocal: cfg.agents.shareLocal, log: (m) => stderr.write(`termbrowse: ${m}\n`) });
-    const seed = !(await isSeeded(p.starter));
-    const starting = cookieSync.start({ seed, budgetMs: LAUNCH_SYNC_MS }).then(async (ok) => {
-      if (ok && seed) await markSeeded(p.starter).catch(() => {});
-    });
-    await withBudget(starting, LAUNCH_SYNC_MS);
+    await withBudget(cookieSync.start({ budgetMs: LAUNCH_SYNC_MS }), LAUNCH_SYNC_MS);
     cookieSync.every(LOGIN_SYNC_MS);
   }
   const exited = new Promise((resolve) => {

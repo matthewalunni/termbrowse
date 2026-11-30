@@ -58,3 +58,23 @@ test('checkSharedSignIns: on with counts, on and empty, or off', async () => {
   assert.deepEqual(await checkSharedSignIns(on, p), ['ok', 'on, 3 cookies for 2 sites']);
   assert.deepEqual(await checkSharedSignIns({ agents: { shareCookies: false } }, p), ['ok', 'off']);
 });
+
+test('checkSharedSignIns: an unreadable jar is reported on its own row; expired cookies are not counted', async () => {
+  const { mkdtemp, mkdir, writeFile, chmod } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const p = paths({ HOME: await mkdtemp(join(tmpdir(), 'tb-doc2-')) });
+  await mkdir(p.state, { recursive: true });
+  const on = { agents: { shareCookies: true } };
+  await writeFile(p.cookies, JSON.stringify({ version: 1, cookies: [
+    { key: 'a', cookie: { name: 'a', value: '1', domain: 'a.com', path: '/', session: false, expires: 1 }, updatedAt: 0, previous: [] },
+    { key: 'b', cookie: { name: 'b', value: '1', domain: 'b.com', path: '/', session: true, expires: -1 }, updatedAt: 0, previous: [] },
+  ] }));
+  assert.deepEqual(await checkSharedSignIns(on, p), ['ok', 'on, 1 cookie for 1 site']);
+  if (process.getuid?.() !== 0) {
+    await chmod(p.cookies, 0o000);
+    const [status, detail] = await checkSharedSignIns(on, p);
+    assert.equal(status, 'warn');
+    assert.match(detail, /could not read/);
+  }
+});

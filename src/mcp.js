@@ -16,7 +16,7 @@ import { paths, controlPath } from './paths.js';
 import { loadConfig, effectiveHeadless } from './config.js';
 import { freePort, launchChrome } from './chrome.js';
 import { runHook } from './hook.js';
-import { agentProfile, pruneProfiles, isSeeded, markSeeded } from './profiles.js';
+import { agentProfile, pruneProfiles } from './profiles.js';
 import { createCookieSync, withBudget, LAUNCH_SYNC_MS, STOP_SYNC_MS } from './cookies.js';
 import { findEntry, upsertEntry, removeEntry } from './registry.js';
 import { listTargets } from './cdp.js';
@@ -239,21 +239,19 @@ export async function runMcp(
       p,
     ).catch((err) => log(`could not record Chrome in the registry: ${err.message}`));
     announce(c); // fire and forget: a slow hook must not hold up the tool call (runHook never rejects)
-    if (cfg.agents.shareCookies) await shareSignIns(c, profileDir);
+    if (cfg.agents.shareCookies) await shareSignIns(c);
   }
 
   // Shared sign-ins: the jar into this Chrome before the first call goes through (within the
-  // launch budget), a profile from before sharing adds its own once, then a sync every interval.
-  async function shareSignIns(c, profileDir) {
+  // launch budget), the profile's own new cookies into the jar, then a sync every interval.
+  // Nothing is set up for a Chrome that already exited (its exit handler has run).
+  async function shareSignIns(c) {
+    if (chrome !== c) return;
     const sync = createCookieSync({ port: c.port, p, shareLocal: cfg.agents.shareLocal, log });
     cookieSync = sync;
-    const seed = !(await isSeeded(profileDir));
-    // Marked once the seed is done, even if that is after the budget.
-    const starting = sync.start({ seed, budgetMs: LAUNCH_SYNC_MS }).then(async (ok) => {
-      if (ok && seed) await markSeeded(profileDir).catch((err) => log(`could not mark the profile seeded: ${err.message}`));
-    });
-    await withBudget(starting, LAUNCH_SYNC_MS);
-    if (cookieSync === sync) sync.every(cfg.agents.syncIntervalMs);
+    await withBudget(sync.start({ budgetMs: LAUNCH_SYNC_MS }), LAUNCH_SYNC_MS);
+    if (chrome === c && cookieSync === sync) sync.every(cfg.agents.syncIntervalMs);
+    else sync.stop({ timeoutMs: 0 });
   }
 
   const child = spawn(process.execPath, [bin, '--browserUrl', `http://127.0.0.1:${port}`, ...extraArgs], {

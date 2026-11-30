@@ -42,7 +42,7 @@ test('copies starter without locks or caches, once', async () => {
 test('no starter creates an empty profile', async () => {
   const p = await tmpPaths();
   const dir = await agentProfile('a', p);
-  assert.deepEqual((await fs.readdir(dir)).sort(), ['.termbrowse-cookies-seeded', '.termbrowse-last-used']);
+  assert.deepEqual(await fs.readdir(dir), ['.termbrowse-last-used']);
 });
 
 test('ids are sanitized and stay inside profiles', async () => {
@@ -187,17 +187,3 @@ test('pruneProfiles sweeps profile .tmp- copies older than an hour', async () =>
   assert.equal(await exists(path.join(p.profiles, 'keep')), true);
 });
 
-test('profileFromStarter marks a new profile seeded; an existing profile without the marker is not', async () => {
-  const { isSeeded, markSeeded } = await import('../src/profiles.js');
-  const p = await tmpPaths();
-  await fs.mkdir(path.join(p.starter, 'Default'), { recursive: true });
-  const copied = await agentProfile('copied', p);
-  assert.equal(await isSeeded(copied), true);
-  const old = path.join(p.profiles, 'old');
-  await fs.mkdir(old, { recursive: true });
-  assert.equal(await isSeeded(await agentProfile('old', p)), false);
-  await markSeeded(old);
-  assert.equal(await isSeeded(old), true);
-  const p2 = await tmpPaths(); // no starter: an empty profile is seeded too
-  assert.equal(await isSeeded(await agentProfile('fresh', p2)), true);
-});

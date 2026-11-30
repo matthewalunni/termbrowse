@@ -4,7 +4,6 @@ import { paths, ensureStateDir, sanitize } from './paths.js';
 import { readRegistry, alive as pidAlive } from './registry.js';
 
 const MARKER = '.termbrowse-last-used';
-const SEEDED = '.termbrowse-cookies-seeded'; // this profile's own cookies are in the shared jar (cookies.js)
 const SKIP_FILES = new Set(['SingletonLock', 'SingletonSocket', 'SingletonCookie', 'DevToolsActivePort', 'lockfile']);
 const SKIP_DIRS = new Set(['Cache', 'Code Cache', 'GPUCache']);
 
@@ -30,9 +29,6 @@ export const agentProfile = (agentId, p = paths()) => profileFromStarter(path.jo
 const PID_NAMED = /^(?:standalone|pid)-(\d+)$/;
 export const standaloneProfileDir = (pid, p = paths()) => path.join(p.profiles, `standalone-${pid}`);
 
-export const isSeeded = (dir) => fs.stat(path.join(dir, SEEDED)).then(() => true, () => false);
-export const markSeeded = (dir) => fs.writeFile(path.join(dir, SEEDED), '', { flag: 'a' });
-
 // Ensures `dir` exists as a Chrome profile, copied from the starter profile the first time
 // (when there is one), and marks it used now.
 export async function profileFromStarter(dir, p = paths()) {
@@ -56,8 +52,6 @@ export async function profileFromStarter(dir, p = paths()) {
     } else {
       await fs.mkdir(dir, { recursive: true });
     }
-    // Its cookies are the starter's (or none), which the jar already covers: nothing to seed.
-    await markSeeded(dir);
   }
   const now = new Date();
   const marker = path.join(dir, MARKER);

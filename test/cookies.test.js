@@ -129,7 +129,7 @@ test('readJar: a corrupt file reads as empty; mergeIntoJar moves it aside', asyn
 test('seedJar: adds missing keys only', async () => {
   const p = await freshPaths();
   await mergeIntoJar([ck({ value: 'v1' })], p);
-  assert.equal(await seedJar([ck({ value: 'v0' }), ck({ name: 'y' })], p), 1);
+  assert.deepEqual((await seedJar([ck({ value: 'v0' }), ck({ name: 'y' })], p)).map((c) => c.name), ['y']);
   const byName = Object.fromEntries((await readJar(p)).cookies.map((e) => [e.cookie.name, e.cookie.value]));
   assert.deepEqual(byName, { sid: 'v1', y: 'v1' });
 });
@@ -165,7 +165,7 @@ test('a wedged Chrome does not hold up a launch past the launch budget', { timeo
     const p = await freshPaths();
     const sync = createCookieSync({ port: fake.port, p });
     const t0 = Date.now();
-    await withBudget(sync.start({ seed: true }), LAUNCH_SYNC_MS);
+    await withBudget(sync.start({}), LAUNCH_SYNC_MS);
     assert.ok(Date.now() - t0 < LAUNCH_SYNC_MS + 500, `took ${Date.now() - t0} ms`);
   } finally {
     await fake.close();
@@ -181,10 +181,11 @@ test('a failed start never sends the whole cookie list: the next sync re-baselin
   const fake = await startFakeCdp({ handlers: { 'Storage.getCookies': () => { if (reads++ === 0) throw new Error('busy'); return { cookies: [fakeCookie('old', 'days-old')] }; } } });
   try {
     const p = await freshPaths();
+    await mergeIntoJar([fakeCookie('old', 'newer')], p);
     const sync = createCookieSync({ port: fake.port, p });
-    await sync.start({ seed: false });
+    await sync.start({});
     await sync.sync();
-    assert.equal((await readJar(p)).cookies.some((e) => e.cookie.name === 'old'), false, 'the old cookie went to the jar');
+    assert.equal((await readJar(p)).cookies.find((e) => e.cookie.name === 'old').cookie.value, 'newer', "the browser's days-old value replaced the jar's");
   } finally {
     await fake.close();
   }
@@ -195,21 +196,25 @@ test('a failed capture never sends the whole cookie list either', async () => {
   const fake = await startFakeCdp({ handlers: { 'Storage.getCookies': () => { if (reads++ === 0) throw new Error('busy'); return { cookies: [fakeCookie('old', 'days-old')] }; } } });
   try {
     const p = await freshPaths();
+    await mergeIntoJar([fakeCookie('old', 'newer')], p);
     const sync = createCookieSync({ port: fake.port, p });
     await sync.capture();
     await sync.sync();
-    assert.equal((await readJar(p)).cookies.some((e) => e.cookie.name === 'old'), false);
+    assert.equal((await readJar(p)).cookies.find((e) => e.cookie.name === 'old').cookie.value, 'newer');
   } finally {
     await fake.close();
   }
 });
 
-test('a start that runs past its budget only adds cookies the browser lacks, and keeps what it had for the next diff', async () => {
+test('a start that runs past its budget re-reads the browser and only adds cookies it lacks', async () => {
   let reads = 0;
   const fake = await startFakeCdp({ handlers: {
     'Storage.getCookies': async () => {
       reads++;
-      if (reads === 1) { await new Promise((r) => setTimeout(r, 300)); return { cookies: [fakeCookie('x', 'agent')] }; }
+      // 1: the slow first look (no x yet); 2: the re-read once late (the first call set x);
+      // later: after the jar's y went in and the agent changed x again.
+      if (reads === 1) { await new Promise((r) => setTimeout(r, 300)); return { cookies: [] }; }
+      if (reads === 2) return { cookies: [fakeCookie('x', 'agent')] };
       return { cookies: [fakeCookie('x', 'agent2'), fakeCookie('y', 'jar')] };
     },
   } });
@@ -217,7 +222,7 @@ test('a start that runs past its budget only adds cookies the browser lacks, and
     const p = await freshPaths();
     await mergeIntoJar([fakeCookie('x', 'jar'), fakeCookie('y', 'jar')], p);
     const sync = createCookieSync({ port: fake.port, p });
-    assert.equal(await sync.start({ seed: false, budgetMs: 100 }), true, 'start reports it finished');
+    assert.equal(await sync.start({ budgetMs: 100 }), true, 'start reports it finished');
     assert.deepEqual(setCalls(fake), ['y'], "the agent's own x was not overwritten");
     await sync.sync();
     assert.equal((await readJar(p)).cookies.find((e) => e.cookie.name === 'x').cookie.value, 'agent2', "the agent's change reached the jar");
@@ -235,6 +240,39 @@ test('a CDP call that never answers is given up on and its socket closed', { tim
     assert.ok(Date.now() - t0 < CDP_TIMEOUT_MS + 1000, `took ${Date.now() - t0} ms`);
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(fake.received.length > 0, true);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('mergeIntoJar: a value that comes back is kept when the browser had seen the jar\'s current value', async () => {
+  const p = await freshPaths();
+  await mergeIntoJar([ck({ value: 'dark' })], p);
+  await mergeIntoJar([ck({ value: 'light' })], p);
+  const seen = new Map([[cookieKey(ck()), 'light']]); // this browser held the jar's current value
+  assert.equal((await mergeIntoJar([ck({ value: 'dark' })], p, Date.now(), seen)).length, 1);
+  assert.equal((await readJar(p)).cookies[0].cookie.value, 'dark');
+  await mergeIntoJar([ck({ value: 'v3' })], p);
+  // A browser still on 'dark' (it missed v3) reporting 'light' is stale.
+  assert.deepEqual(await mergeIntoJar([ck({ value: 'light' })], p, Date.now(), new Map([[cookieKey(ck()), 'dark']])), [], 'stale');
+});
+
+test('starting over after a failure never overwrites the browser and shares its new cookies', async () => {
+  let reads = 0;
+  const fake = await startFakeCdp({ handlers: { 'Storage.getCookies': () => {
+    if (reads++ === 0) throw new Error('busy');
+    return { cookies: [fakeCookie('sid', 'NEW'), fakeCookie('fresh', 'only-here')] };
+  } } });
+  try {
+    const p = await freshPaths();
+    await mergeIntoJar([fakeCookie('sid', 'OLD'), fakeCookie('other', 'jar')], p);
+    const sync = createCookieSync({ port: fake.port, p });
+    assert.equal(await sync.start({}), false);
+    await sync.sync();
+    assert.deepEqual(setCalls(fake), ['other'], 'only what the browser lacked');
+    const jar = Object.fromEntries((await readJar(p)).cookies.map((e) => [e.cookie.name, e.cookie.value]));
+    assert.equal(jar.fresh, 'only-here', "the browser's own new cookie reached the jar");
+    assert.equal(jar.sid, 'OLD', 'a conflicting value is left for the normal diff');
   } finally {
     await fake.close();
   }

@@ -96,7 +96,7 @@ export async function runBrowse(
     if (cfg.agents.shareCookies) {
       // The shared sign-ins in at launch; what this run signs in to goes back on an interval and on quit.
       cookieSync = createCookieSync({ port: chrome.port, p, shareLocal: cfg.agents.shareLocal, log: (m) => stderr.write(`termbrowse: ${m}\n`) });
-      await withBudget(cookieSync.start({ seed: false, budgetMs: LAUNCH_SYNC_MS }), LAUNCH_SYNC_MS);
+      await withBudget(cookieSync.start({ budgetMs: LAUNCH_SYNC_MS }), LAUNCH_SYNC_MS);
       cookieSync.every(cfg.agents.syncIntervalMs);
     }
     if (interrupted) return 130;

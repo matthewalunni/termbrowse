@@ -729,7 +729,7 @@ async function loginRun(tc, args, loginEnv) {
 }
 const ck = (name, value, domain) => ({ name, value, domain, path: '/', secure: true, httpOnly: false, session: true, expires: -1 });
 
-test('login applies the jar at launch, syncs right after Enter, and marks the starter seeded', { skip, timeout: 120_000 }, async (tc) => {
+test('login applies the jar at launch and syncs right after Enter', { skip, timeout: 120_000 }, async (tc) => {
   const loginEnv = { ...env, XDG_STATE_HOME: join(tmp, 'login-share-state') };
   const lp = paths(loginEnv);
   await mkdir(lp.state, { recursive: true });
@@ -741,7 +741,6 @@ test('login applies the jar at launch, syncs right after Enter, and marks the st
   l.stdin.write('\n');
   assert.equal(await l.result, 0);
   assert.ok((await readJar(lp)).cookies.some((e) => e.cookie.name === 'signedin'), 'synced after Enter');
-  assert.ok(await stat(join(lp.starter, '.termbrowse-cookies-seeded')), 'starter marked seeded');
   assert.match(l.out(), /Every agent now has these sign-ins, including ones already running\./);
 });
 
@@ -768,7 +767,6 @@ test('login --reset signs out everywhere: jar, starter, running Chromes and stop
   assert.deepEqual((await readCookies(c.port)).filter((x) => x.name === 'live'), []);
   await assert.rejects(stat(join(stopped, 'Default', 'Network', 'Cookies')));
   await assert.rejects(stat(join(stopped, 'Default', 'Network', 'Cookies-journal')));
-  assert.ok(await stat(join(stopped, '.termbrowse-cookies-seeded')));
   l.stdin.write('\n');
   assert.equal(await l.result, 0);
   assert.equal((await readJar(lp)).cookies.some((e) => e.cookie.name === 'old'), false);
