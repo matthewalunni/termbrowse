@@ -11,6 +11,7 @@ import { readRegistry, findEntry } from '../src/registry.js';
 import { listTargets } from '../src/cdp.js';
 import { takeControl, releaseControl, readControl, controlPath } from '../src/control.js';
 import { takeoverNote, appendNote } from '../src/mcp.js';
+import { mergeIntoJar, readJar, readCookies, applyCookies } from '../src/cookies.js';
 import { exitGuard } from './helpers/exit-guard.js';
 
 const skip = process.env.TERMBROWSE_SKIP_CHROME === '1' ? 'TERMBROWSE_SKIP_CHROME=1' : false;
@@ -669,6 +670,71 @@ test('two takeovers between agent calls: a tab change in the first is still repo
     assert.equal(n.length, 1);
     assert.ok(n[0].endsWith(' The user changed tabs; call list_pages and select_page before continuing.'), n[0]);
   });
+});
+
+// --- shared sign-ins ---
+const cookieTest = (name, fn) => test(name, { skip, timeout: 300_000 }, fn);
+const jarCookie = (name, value, domain = 'example.com') => ({ name, value, domain, path: '/', secure: true, httpOnly: false, session: true, expires: -1 });
+const confWith = async (name, body) => {
+  const f = join(tmp, `${name}.toml`);
+  await writeFile(f, `[chrome]\nheadless = true\n${body}`);
+  return f;
+};
+
+cookieTest("the jar's cookies are in the agent's Chrome before its first tool call runs", async () => {
+  await mergeIntoJar([jarCookie('sid', 'jar')], p);
+  const w = new Wrapper('test-jar-in');
+  await w.init();
+  const r = await w.call('list_pages');
+  assert.ok(!r.error, JSON.stringify(r));
+  const e = await findEntry('test-jar-in', p);
+  assert.equal((await readCookies(e.port)).find((c) => c.name === 'sid')?.value, 'jar');
+  w.child.stdin.end();
+  await w.exit;
+});
+
+cookieTest("closing stdin syncs the agent's new cookies into the jar", async () => {
+  const w = new Wrapper('test-jar-out');
+  await w.init();
+  await w.call('list_pages');
+  const e = await findEntry('test-jar-out', p);
+  await applyCookies(e.port, [jarCookie('made', 'here', 'made.example')]);
+  w.child.stdin.end();
+  assert.equal(await w.exit, 0);
+  assert.ok((await readJar(p)).cookies.some((x) => x.cookie.name === 'made' && x.cookie.value === 'here'));
+});
+
+cookieTest("an existing profile's own sign-ins reach the jar when its Chrome starts", async () => {
+  const off = await confWith('off-seed', '[agents]\nshare_cookies = false\n');
+  const w1 = new Wrapper('test-seed', { TERMBROWSE_CONFIG: off });
+  await w1.init();
+  await w1.call('list_pages');
+  const e1 = await findEntry('test-seed', p);
+  // Persistent (an expiry): session cookies never reach the disk, so they can't outlive Chrome.
+  await applyCookies(e1.port, [{ ...jarCookie('legacy', 'old', 'legacy.example'), session: false, expires: Math.floor(Date.now() / 1000) + 86400 }]);
+  await sleep(35_000); // Chrome writes cookies to disk on a ~30 s timer
+  w1.child.stdin.end();
+  await w1.exit;
+  assert.equal((await readJar(p)).cookies.some((x) => x.cookie.name === 'legacy'), false);
+  const w2 = new Wrapper('test-seed');
+  await w2.init();
+  await w2.call('list_pages');
+  assert.ok((await readJar(p)).cookies.some((x) => x.cookie.name === 'legacy'), 'added from the profile');
+  w2.child.stdin.end();
+  await w2.exit;
+});
+
+cookieTest('share_cookies = false: no jar is written and the jar is not applied', async () => {
+  await rm(p.cookies, { force: true });
+  const off = await confWith('off', '[agents]\nshare_cookies = false\n');
+  const w = new Wrapper('test-off', { TERMBROWSE_CONFIG: off });
+  await w.init();
+  await w.call('list_pages');
+  const e = await findEntry('test-off', p);
+  await applyCookies(e.port, [jarCookie('nope', '1', 'off.example')]);
+  w.child.stdin.end();
+  await w.exit;
+  await assert.rejects(stat(p.cookies), { code: 'ENOENT' });
 });
 
 exitGuard();

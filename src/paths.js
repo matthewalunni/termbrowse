@@ -13,6 +13,7 @@ export function paths(env = process.env) {
     registry: join(state, 'agents.json'),
     profiles: join(state, 'profiles'),
     starter: join(state, 'starter-profile'),
+    cookies: join(state, 'cookies.json'), // the shared sign-ins (cookies.js)
     logs: join(state, 'logs'),
   };
 }

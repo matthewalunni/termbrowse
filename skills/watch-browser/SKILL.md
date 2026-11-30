@@ -35,6 +35,6 @@ Run it after your first browser action, and only when the user wants it. Outside
 
 Don't guess credentials or try to get around it. Stop and tell the user, with your agent id filled in:
 
-> I need you to sign in (or solve this check) in my browser. Run `termbrowse view --agent <id>`, click the field in the pane to take over and type, finish the step, then hand the browser back with `Esc` `Esc` (or type `:done` and Enter). `:q` and Enter quits the viewer. Tell me when you're done.
+> I need you to sign in (or solve this check) in my browser. Run `termbrowse view --agent <id>`, click the field in the pane to take over and type, finish the step, then hand the browser back with `Esc` `Esc` (or type `:done` and Enter). `:q` and Enter quits the viewer. Tell me when you're done. Your sign-in also reaches your other agents' browsers.
 
 Once they say so, call a read-only tool such as `take_snapshot` to see where the page is, and carry on. If one of your tool calls seems to hang, the user probably has control: it resumes when they hand back, and fails after a while with "the user has control of the browser; try again later". If it fails that way, try again later. In Claude Code a call held for more than about 2 minutes moves to the background: don't call the tool again, wait for its task notification (it arrives when the user hands back). The first result after a takeover carries a "Note from termbrowse" saying the page may have changed: re-check the page before continuing.

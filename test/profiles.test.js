@@ -186,3 +186,4 @@ test('pruneProfiles sweeps profile .tmp- copies older than an hour', async () =>
   assert.equal(await exists(newTmp), true, 'a copy in progress is left alone');
   assert.equal(await exists(path.join(p.profiles, 'keep')), true);
 });
+

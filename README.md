@@ -1,6 +1,6 @@
 # termbrowse
 
-termbrowse draws a live Chrome tab inside your terminal with the Kitty graphics protocol. It also gives each AI coding agent its own Chrome for Testing through an MCP server, so you can watch any agent's browser in a pane next to it. It never touches your everyday Google Chrome or its profile. It downloads and uses Chrome for Testing, keeps one profile per agent, and lets you sign in once with `termbrowse login` so new agent profiles start signed in.
+termbrowse draws a live Chrome tab inside your terminal with the Kitty graphics protocol. It also gives each AI coding agent its own Chrome for Testing through an MCP server, so you can watch any agent's browser in a pane next to it. It never touches your everyday Google Chrome or its profile. It downloads and uses Chrome for Testing, keeps one profile per agent, and shares your sign-ins between them: sign in once, in any termbrowse browser, and every agent is signed in (see [Shared sign-ins](#shared-sign-ins)).
 
 ![An agent browses in a termbrowse pane next to Claude Code; you click in, scroll with vim keys, and hand control back with :done](https://raw.githubusercontent.com/matthewalunni/termbrowse/main/docs/demo.gif)
 
@@ -48,7 +48,7 @@ An argument that names a file or folder on disk (relative to the current directo
 
 This starts a Chrome for Testing of its own and draws the page in the terminal. In a terminal that can't draw Kitty graphics it says so and exits 2 before starting any Chrome. The viewer has vim-style keys (see [Using the page](#using-the-page)): type `:q` and Enter to quit, or press Ctrl-C (except in Insert mode, where Ctrl-C goes to the page). Quitting closes that Chrome. The last row is a status line with the mode, the URL and the main keys, e.g. `NORMAL · <url> · f links · i insert · :q quit · ? help`, or `paused` (the pane is too small) or `disconnected` (Chrome went away). When a new tab opens (a popup, or a page an agent opens with `new_page`), the viewer switches to it, and when that tab closes it goes back to the tab it was showing before.
 
-Each run uses a fresh copy of the starter profile (see `termbrowse login`), and that copy is deleted when you quit. Signing in during a `termbrowse <url>` session lasts only for that session. You can run several at once.
+Each run uses a fresh copy of the starter profile (see `termbrowse login`), and that copy is deleted when you quit. Sign-ins you make during a run still reach your agents through the [shared sign-ins](#shared-sign-ins). You can run several at once.
 
 ### 2. `termbrowse view`: watch a Chrome that is already running
 
@@ -128,7 +128,7 @@ The copied skills are © Google LLC under the Apache License 2.0; see [`skills/N
 termbrowse agents [--json]          # live Chromes: AGENT  KIND  PORT  PID  URL
 termbrowse stop --agent ID          # close one agent's Chrome
 termbrowse stop --all               # close every Chrome termbrowse started
-termbrowse login [url] [--reset]    # sign in once, for every new profile
+termbrowse login [url] [--reset]    # sign in once, for every agent; --reset signs out everywhere
 termbrowse doctor                   # check Node, config, Chrome, display, libraries, PATH, terminal
 termbrowse --version
 ```
@@ -145,14 +145,33 @@ This opens a normal Chrome for Testing window (even when `headless = true`) on t
 
 termbrowse then prints `Saving your sign-ins…` and keeps Chrome running for 35 seconds before closing it. Chrome writes cookies to disk on a timer of about 30 seconds, not when it quits. In a test, a cookie set 3 seconds before closing never reached the disk. Ctrl-C during the wait asks once more, and a second Ctrl-C quits at once, which may lose recent sign-ins.
 
-- New agent profiles and every `termbrowse <url>` run start from a copy of this profile. Agents that already have a profile keep their own sign-ins and don't pick up new ones. To give an existing agent the new sign-ins, delete its folder under `~/.local/state/termbrowse/profiles/`.
-- `--reset` deletes the starter profile first.
+- New agent profiles and every `termbrowse <url>` run start from a copy of this profile. With [shared sign-ins](#shared-sign-ins) on (the default), what you sign in to here also reaches every agent at once, including agents that already have a profile and agents that are running.
+- `--reset` signs out everywhere first: it deletes the shared sign-ins and the starter profile, clears the cookies of every running termbrowse Chrome, and deletes the cookie files of stopped agent profiles. It prints what it cleared. With `share_cookies = false` it only deletes the starter profile.
 - Login needs a display. On Linux without `DISPLAY` or `WAYLAND_DISPLAY` it exits 1. Sign in on a machine with a screen instead.
 - On macOS, termbrowse starts every Chrome with a mock keychain (`--use-mock-keychain`), so it never prompts for Keychain access. Its saved logins live only in termbrowse's own profiles, not in your Keychain, and every termbrowse profile uses the same cookie key, so a profile copied from the starter still reads the starter's cookies. A starter profile signed in before termbrowse used the mock keychain may lose those sign-ins (its cookies were encrypted with the Keychain key): if so, run `termbrowse login --reset` and sign in again.
 
+### Shared sign-ins
+
+Every termbrowse Chrome shares one cookie jar, `~/.local/state/termbrowse/cookies.json`. Each agent still has its own Chrome and profile; only cookies move between them.
+
+- When an agent's Chrome starts, it gets the jar's cookies before the agent's first tool call runs.
+- When you hand an agent's browser back after taking over (often right after you signed in for it), the cookies that changed go into the jar and into every other running termbrowse Chrome at once.
+- Cookies a browser gets on its own (an agent finishing a login, a site renewing a session) reach the jar every `sync_interval` (5 minutes) and when that Chrome closes. `termbrowse login` and `termbrowse <url>` read and write the same jar.
+- Each time an agent's Chrome starts, cookies only its profile has are added to the jar and passed to the other agents. Where the jar already has the same cookie, the jar's copy wins.
+- When two browsers change the same cookie, the later change wins. A browser that missed an update and reports a value the jar has already replaced is ignored, so an out-of-date browser can't bring back an old sign-in.
+
+Limits:
+
+- Only cookies are shared. A site that keeps its sign-in in page storage instead (some Slack or Notion setups) still needs a sign-in in each profile.
+- Signing out in one browser doesn't sign the others out. `termbrowse login --reset` signs out everywhere.
+- Cookies for `localhost`, `*.localhost`, `127.0.0.1`, `[::1]` and `0.0.0.0` aren't shared, so agents testing different apps on `localhost` don't swap sessions. Set `share_local = true` to share them.
+- `share_cookies = false` turns all of this off: each agent keeps its own sign-ins, as before.
+
+`termbrowse doctor` shows whether sharing is on and how many cookies for how many sites the jar holds.
+
 ### Sign-in pages, bot checks and CAPTCHAs
 
-- **Sign in with `termbrowse login` to keep a sign-in.** A sign-in made inside a `termbrowse <url>` run lasts only for that run, because each run uses a throwaway copy of the starter profile. A page that needs an account, such as a private Claude artifact (`termbrowse https://claude.ai/artifact/…` shows "Sign in to view this page"), needs `termbrowse login <site>` first.
+- **Sign in once, anywhere.** A sign-in made in `termbrowse login`, in a `termbrowse <url>` run, or in an agent's browser while you have control reaches every agent (see [Shared sign-ins](#shared-sign-ins)). With `share_cookies = false`, only `termbrowse login` keeps a sign-in: a `termbrowse <url>` run uses a throwaway copy of the starter profile. A page that needs an account, such as a private Claude artifact (`termbrowse https://claude.ai/artifact/…` shows "Sign in to view this page"), needs `termbrowse login <site>` first.
 - **Use the windowed browser for sites behind a bot check.** Headless browsers (`headless = true`, or Linux with no display) are often stopped by checks such as Cloudflare's "Verify you are human". Clicking the box, with the grid or otherwise, doesn't get a headless browser through. In a test, claude.ai held a headless browser on "Performing security verification" indefinitely, while the windowed browser (the default on macOS) went straight to the page with no check. termbrowse doesn't try to get around these checks.
 - **Sign-in pop-ups bring Chrome to the front.** A "Sign in with Google" button usually opens a pop-up window, and on macOS Chrome comes to the front when a page opens a window or tab, even from a window in the background. If your window manager moves Chrome for Testing windows to another workspace (a common way to keep agents' browsers aside, e.g. an AeroSpace `on-window-detected` rule with `move-node-to-workspace`), signing in takes you to that workspace, and so does `termbrowse login`. Finish signing in there and switch back: the pane shows the signed-in page.
 
@@ -170,6 +189,9 @@ extra_args = []             # extra Chrome flags, e.g. ["--lang=en-US"]
 
 [agents]
 prune_days = 7              # delete agent profiles unused for this many days
+share_cookies = true        # sync sign-ins between termbrowse Chromes through the shared jar
+sync_interval = "5m"        # how often a running Chrome's new cookies reach the jar
+share_local = false         # also share localhost / 127.0.0.1 cookies
 
 [hooks]
 on_launch = ""              # shell command run after a termbrowse Chrome starts
@@ -395,7 +417,8 @@ termbrowse was checked on a headless Debian 13 (trixie) x86_64 machine:
 - Chrome for Testing is a real, current Chrome. termbrowse looks up the channel's current build each time it starts a Chrome and downloads it if needed, so you get new security fixes. If that lookup fails or takes more than 3 seconds (offline), it uses the newest build already downloaded, which may be behind.
 - Every debugging port binds to `127.0.0.1` only. It is never reachable from the network.
 - A debugging port has no password. **Any program or user on the same machine can connect to it** and fully control that Chrome, including its signed-in sessions. Don't sign in to accounts you wouldn't let local processes use, and don't run termbrowse on a machine shared with people you don't trust.
-- Profiles (with cookies) live under `~/.local/state/termbrowse/`, which termbrowse keeps private to your user (mode 0700). Treat that folder like a password store.
+- Profiles (with cookies) and the shared sign-ins (`cookies.json`, plain JSON, mode 0600) live under `~/.local/state/termbrowse/`, which termbrowse keeps private to your user (mode 0700). Treat that folder like a password store.
+- With shared sign-ins, every agent can use every site you signed in to in any termbrowse browser. Set `share_cookies = false` to keep each agent's sign-ins to itself.
 
 ## License
 

@@ -155,3 +155,19 @@ test('invalid duration names the file', async () => {
   await assert.rejects(loadConfig({ TERMBROWSE_CONFIG: b }), (err) => err.message.includes(b) && err.message.includes('idle_return'));
 });
 
+
+test('[agents] share_cookies, sync_interval, share_local: defaults and parsing', async () => {
+  const d = await loadConfig({ TERMBROWSE_CONFIG: '/nonexistent.toml' });
+  assert.equal(d.agents.shareCookies, true);
+  assert.equal(d.agents.syncIntervalMs, 300000);
+  assert.equal(d.agents.shareLocal, false);
+  const file = await tmpFile('[agents]\nshare_cookies = false\nsync_interval = "30s"\nshare_local = true\n');
+  const cfg = await loadConfig({ TERMBROWSE_CONFIG: file });
+  assert.equal(cfg.agents.shareCookies, false);
+  assert.equal(cfg.agents.syncIntervalMs, 30000);
+  assert.equal(cfg.agents.shareLocal, true);
+  const bad = await tmpFile('[agents]\nshare_cookies = "yes"\n');
+  await assert.rejects(loadConfig({ TERMBROWSE_CONFIG: bad }), (e) => e.message.includes(bad) && /invalid share_cookies/.test(e.message));
+  const badDur = await tmpFile('[agents]\nsync_interval = "soon"\n');
+  await assert.rejects(loadConfig({ TERMBROWSE_CONFIG: badDur }), (e) => /sync_interval/.test(e.message));
+});

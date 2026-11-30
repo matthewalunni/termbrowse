@@ -8,6 +8,7 @@ import { toKeyEvents, isPrintable } from './keymap.js';
 import { paths } from './paths.js';
 import { takeControl, touchControl, releaseControl, readControl } from './control.js';
 import { createModes } from './modes.js';
+import { STOP_SYNC_MS } from './cookies.js';
 import * as ops from './pageops.js';
 
 const ESC = '\x1b';
@@ -142,6 +143,9 @@ export async function runViewer({
   interactive = true, // vim-mode keys, mouse and paste; false: watch only (q / Ctrl-C quit)
   // agentId: the agent whose browser this is (control file), null for a standalone browser.
   control: { agentId = null, idleReturnMs = 300_000 } = {},
+  // The agent's link to the shared sign-ins (cookies.js createCookieSync), or null: a takeover
+  // reads its cookies when it starts, and what changed goes to the jar once control is back.
+  cookieSync = null,
   gridIdleMs = GRID_IDLE_MS, // the grid closes after this long without a key (tests shorten it)
 }) {
   // EIO/EPIPE once the terminal is gone (SIGHUP) must not crash the process mid-cleanup.
@@ -392,7 +396,7 @@ export async function runViewer({
     // Hand the agent its browser back first, so it doesn't wait on the rest of the cleanup.
     if (holding) {
       holding = false;
-      release(url, undefined, tabsChanged);
+      syncAfter(release(url, undefined, tabsChanged));
     }
     // A size query in flight puts raw mode back as it found it when it ends: let it end first.
     await within(resizing, 1000);
@@ -403,7 +407,7 @@ export async function runViewer({
       setStatus('disconnected', true);
       await Promise.all([clearFill(), new Promise((r) => setTimeout(r, 1000))]);
     }
-    await within(controlOps, 1000);
+    await Promise.all([within(controlOps, 1000), within(syncing, STOP_SYNC_MS)]);
     restoreTerminal();
     if (!wasFlowing) stdin.pause();
     page.close();
@@ -578,6 +582,12 @@ export async function runViewer({
 
   // Release in the file, retrying once; a failure is shown (the agent stays blocked until this
   // viewer exits, when its dead pid releases it).
+  // The sync runs on its own chain, after the release: a slow one never holds up control.
+  let syncing = Promise.resolve();
+  const syncAfter = (released) => {
+    if (!cookieSync) return;
+    syncing = Promise.all([syncing, released]).then(() => cookieSync.sync()).catch(() => {});
+  };
   const release = (at, until, tabs, idle = false) => queueControl(async () => {
     const what = { url: at, until, tabsChanged: tabs, idle };
     try {
@@ -633,7 +643,7 @@ export async function runViewer({
     takeSeq++;
     leavePage();
     if (modes.state().mode === 'insert') modes.setMode('normal');
-    release(url, until, tabsChanged, idle);
+    syncAfter(release(url, until, tabsChanged, idle));
     tabsChanged = false;
     showStatus();
   };
@@ -649,6 +659,7 @@ export async function runViewer({
     idleTimer = setTimeout(() => giveBack(lastInputAt, true), idleReturnMs);
     if (!holding) {
       holding = true;
+      cookieSync?.capture();
       confirmed = false;
       tabsChanged = false;
       lastTouch = now;
